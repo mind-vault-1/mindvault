@@ -60,6 +60,8 @@ const EVENT_TRANSFER = "transfer";
 const EVENT_SET_LISTED = "setlisted";
 
 let intervalHandle: ReturnType<typeof setInterval> | null = null;
+let activePoll: Promise<void> | null = null;
+let stopping = false;
 
 function loadLastLedger(): number {
   try {
@@ -316,7 +318,7 @@ export async function pollEvents(rpcServer?: any): Promise<void> {
     let page = 0;
     let maxLedger = lastLedger;
 
-    while (page < MAX_PAGES_PER_POLL) {
+    while (page < MAX_PAGES_PER_POLL && !stopping) {
       page++;
       const requestParams: any = {
         filters: [
@@ -368,6 +370,7 @@ export async function pollEvents(rpcServer?: any): Promise<void> {
       }
 
       for (const event of events) {
+        if (stopping) break;
         if (event.ledger > maxLedger) maxLedger = event.ledger;
 
         const eventType = extractTopicSymbol(event.topic);
@@ -432,19 +435,40 @@ export async function pollEvents(rpcServer?: any): Promise<void> {
   }
 }
 
-export function startEventListener(): void {
+function runPollCycle(rpcServer?: any): Promise<void> {
+  if (stopping || activePoll) return activePoll ?? Promise.resolve();
+  const promise = pollEvents(rpcServer).finally(() => {
+    if (activePoll === promise) {
+      activePoll = null;
+    }
+  });
+  activePoll = promise;
+  return promise;
+}
+
+export function startEventListener(rpcServer?: any): void {
+  if (intervalHandle) return;
+  stopping = false;
   getLogger().info(
     { event: "event_listener_start", intervalMs: POLL_INTERVAL_MS, contractId: CONTRACT_ID },
     "starting registry event listener",
   );
 
-  pollEvents();
-  intervalHandle = setInterval(pollEvents, POLL_INTERVAL_MS);
+  void runPollCycle(rpcServer);
+  intervalHandle = setInterval(() => {
+    void runPollCycle(rpcServer);
+  }, POLL_INTERVAL_MS);
 }
 
-export function stopEventListener(): void {
+export async function stopEventListener(): Promise<void> {
+  stopping = true;
   if (intervalHandle) {
     clearInterval(intervalHandle);
     intervalHandle = null;
   }
+  const pending = activePoll;
+  if (pending) {
+    await pending;
+  }
+  stopping = false;
 }

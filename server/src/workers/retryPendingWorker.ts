@@ -15,23 +15,46 @@ const MAX_RETRY_ATTEMPTS = 3;
 const retryCounts = new Map<string, number>();
 
 let intervalHandle: ReturnType<typeof setInterval> | null = null;
+let activeTick: Promise<void> | null = null;
+let stopping = false;
+
+function runTick(): Promise<void> {
+  if (stopping || activeTick) return activeTick ?? Promise.resolve();
+  const promise = tick().finally(() => {
+    if (activeTick === promise) {
+      activeTick = null;
+    }
+  });
+  activeTick = promise;
+  return promise;
+}
 
 export function startRetryPendingWorker(): void {
+  if (intervalHandle) return;
+  stopping = false;
   getLogger().info(
     { event: "retry_worker_start", intervalMs: WORKER_INTERVAL_MS },
     "starting retry-pending worker",
   );
 
-  tick();
-  intervalHandle = setInterval(tick, WORKER_INTERVAL_MS);
+  void runTick();
+  intervalHandle = setInterval(() => {
+    void runTick();
+  }, WORKER_INTERVAL_MS);
 }
 
-export function stopRetryPendingWorker(): void {
+export async function stopRetryPendingWorker(): Promise<void> {
+  stopping = true;
   if (intervalHandle) {
     clearInterval(intervalHandle);
     intervalHandle = null;
   }
+  const pending = activeTick;
+  if (pending) {
+    await pending;
+  }
   retryCounts.clear();
+  stopping = false;
 }
 
 async function tick(): Promise<void> {
@@ -43,7 +66,7 @@ async function tick(): Promise<void> {
       .from(resources)
       .where(and(eq(resources.onchainStatus, "pending"), lt(resources.createdAt, cutoff)));
 
-    if (stuck.length === 0) return;
+    if (stuck.length === 0 || stopping) return;
 
     getLogger().info(
       { event: "retry_worker_tick", stuckCount: stuck.length },
@@ -51,6 +74,7 @@ async function tick(): Promise<void> {
     );
 
     for (const resource of stuck) {
+      if (stopping) break;
       await retryResource(resource);
     }
   } catch (err) {
