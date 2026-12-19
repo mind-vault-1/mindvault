@@ -1,6 +1,6 @@
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { resources, publishers, verifications } from "../db/schema.js";
+import { resources, publishers, verifications, payments } from "../db/schema.js";
 import { uploadFile, deleteFile } from "../storage/supabaseStorage.js";
 import { hashFileResource, hashLinkResource } from "../utils/crypto.js";
 import { createTtlCache } from "../lib/ttlCache.js";
@@ -145,7 +145,7 @@ export async function saveResourceTags(id: string, tags: string[]): Promise<bool
   return true;
 }
 
-export type CatalogSort = "newest" | "price_asc" | "price_desc" | "title";
+export type CatalogSort = "newest" | "price_asc" | "price_desc" | "title" | "popular";
 
 export type CatalogListFilters = {
   verificationStatus?: "verified" | "pending" | "rejected";
@@ -169,10 +169,9 @@ export type CatalogPage<T> = {
 
 const CATALOG_DEFAULT_LIMIT = 20;
 
-function sortRows<T extends { price: string; title: string; createdAt: Date | string }>(
-  rows: T[],
-  sort: CatalogSort,
-): T[] {
+export function sortCatalogRows<
+  T extends { price: string; title: string; createdAt?: Date | string; purchaseCount?: number },
+>(rows: T[], sort: CatalogSort): T[] {
   // "newest" is the default — handled by ORDER BY created_at DESC in queryCatalog (#287).
   if (sort === "newest" || !sort) return rows;
 
@@ -186,6 +185,9 @@ function sortRows<T extends { price: string; title: string; createdAt: Date | st
       break;
     case "title":
       sorted.sort((a, b) => a.title.localeCompare(b.title));
+      break;
+    case "popular":
+      sorted.sort((a, b) => Number(b.purchaseCount ?? 0) - Number(a.purchaseCount ?? 0));
       break;
   }
   return sorted;
@@ -206,6 +208,7 @@ async function queryCatalog() {
       walletAddress: resources.walletAddress,
       tags: resources.tags,
       createdAt: resources.createdAt,
+      purchaseCount: sql<number>`coalesce((select count(*)::int from ${payments} where ${payments.resourceId} = ${resources.id}), 0)`,
     })
     .from(resources)
     .innerJoin(publishers, eq(resources.publisherId, publishers.id))
@@ -325,7 +328,7 @@ export async function listCatalog(
 
   const result = ((): Awaited<ReturnType<typeof queryCatalog>> => {
     if (!filters) return filtered;
-    const sorted = filters.sort ? sortRows(filtered, filters.sort) : filtered;
+    const sorted = filters.sort ? sortCatalogRows(filtered, filters.sort) : filtered;
     if (filters.limit === undefined && filters.offset === undefined) return sorted;
     const offset = filters.offset ?? 0;
     const limit = filters.limit ?? CATALOG_DEFAULT_LIMIT;

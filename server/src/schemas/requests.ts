@@ -66,8 +66,8 @@ export const transferOwnershipSchema = z
   })
   .strict();
 
-/** Sort values supported by GET /resources (#163). */
-export const catalogSortValues = ["newest", "price_asc", "price_desc", "title"] as const;
+/** Sort values supported by GET /resources (#163, #1381). */
+export const catalogSortValues = ["newest", "price_asc", "price_desc", "title", "popular"] as const;
 
 export const CATALOG_DEFAULT_LIMIT = 20;
 export const CATALOG_MAX_LIMIT = 100;

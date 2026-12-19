@@ -11,6 +11,7 @@ export const catalogFilterParityRows = [
     resourceType: "link",
     publisherName: "Alice",
     walletAddress: "alice-wallet",
+    purchaseCount: 2,
   },
   {
     id: "price-short",
@@ -24,6 +25,7 @@ export const catalogFilterParityRows = [
     resourceType: "link",
     publisherName: "Alice",
     walletAddress: "alice-wallet",
+    purchaseCount: 7,
   },
   {
     id: "unlisted",
@@ -37,6 +39,7 @@ export const catalogFilterParityRows = [
     resourceType: "file",
     publisherName: "Bob",
     walletAddress: "bob-wallet",
+    purchaseCount: 20,
   },
   {
     id: "higher-price",
@@ -50,6 +53,7 @@ export const catalogFilterParityRows = [
     resourceType: "file",
     publisherName: "Carol",
     walletAddress: "carol-wallet",
+    purchaseCount: 5,
   },
 ] as const;
 

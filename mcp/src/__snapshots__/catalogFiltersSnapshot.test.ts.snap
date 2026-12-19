@@ -220,7 +220,7 @@ exports[`parseCatalogFilters — round-trip snapshots > error shape for invalid 
 
 exports[`parseCatalogFilters — round-trip snapshots > error shape for invalid sort value 1`] = `
 {
-  "error": "Invalid sort: must be one of newest, price_asc, price_desc, title.",
+  "error": "Invalid sort: must be one of newest, price_asc, price_desc, title, popular.",
   "ok": false,
 }
 `;

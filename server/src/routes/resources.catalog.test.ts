@@ -288,7 +288,7 @@ describe("GET /resources catalog API — sorting (#163)", () => {
     mockCountCatalog.mockResolvedValue(0);
   });
 
-  it.each(["newest", "price_asc", "price_desc", "title"])(
+  it.each(["newest", "price_asc", "price_desc", "title", "popular"])(
     "passes sort=%s through to listCatalog",
     async (sort) => {
       await request(createTestApp()).get("/resources").query({ sort }).expect(200);

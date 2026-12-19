@@ -103,4 +103,16 @@ describe("resourceService catalog filters", () => {
 
     expect(rows.map((row) => row.id)).toEqual(["r1", "r3"]);
   });
+
+  it("orders resources by purchaseCount descending when sort=popular", async () => {
+    currentRows = [
+      { ...allRows[0], purchaseCount: 2 },
+      { ...allRows[1], purchaseCount: 15 },
+      { ...allRows[2], purchaseCount: 2 },
+    ];
+
+    const rows = await listCatalog({ sort: "popular" });
+
+    expect(rows.map((row) => row.id)).toEqual(["r2", "r1", "r3"]);
+  });
 });

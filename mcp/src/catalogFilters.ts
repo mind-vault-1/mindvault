@@ -6,7 +6,13 @@
 
 import { normalizeCatalogSearchTerm } from "./catalogSearch.js";
 
-export const CATALOG_SORT_VALUES = ["newest", "price_asc", "price_desc", "title"] as const;
+export const CATALOG_SORT_VALUES = [
+  "newest",
+  "price_asc",
+  "price_desc",
+  "title",
+  "popular",
+] as const;
 export type CatalogSort = (typeof CATALOG_SORT_VALUES)[number];
 
 export const CATALOG_DEFAULT_LIMIT = 20;
@@ -334,6 +340,14 @@ function createdAtOf(row: Record<string, unknown>): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
+/** Purchase count of a catalog row; returns null if absent or non-numeric. */
+function purchaseCountOf(row: Record<string, unknown>): number | null {
+  const raw = row.purchaseCount ?? row.purchase_count ?? row.totalSales ?? row.salesCount;
+  if (raw === undefined || raw === null) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : null;
+}
+
 /**
  * Order catalog rows client-side.
  *
@@ -367,6 +381,11 @@ export function applyCatalogSort<T extends Record<string, unknown>>(
       // would shuffle rows for no reason.
       if (sorted.every((r) => createdAtOf(r) !== null)) {
         sorted.sort((a, b) => (createdAtOf(b) as number) - (createdAtOf(a) as number));
+      }
+      break;
+    case "popular":
+      if (sorted.some((r) => purchaseCountOf(r) !== null)) {
+        sorted.sort((a, b) => (purchaseCountOf(b) ?? 0) - (purchaseCountOf(a) ?? 0));
       }
       break;
   }
@@ -417,7 +436,7 @@ export const catalogFilterInputProperties = {
     type: "string",
     enum: [...CATALOG_SORT_VALUES],
     description: "Sort order for results. Defaults to newest when omitted.",
-    examples: ["newest", "price_asc", "price_desc", "title"],
+    examples: ["newest", "price_asc", "price_desc", "title", "popular"],
   },
   limit: {
     type: "integer",

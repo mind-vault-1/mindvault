@@ -16,8 +16,13 @@ vi.mock("../server/src/storage/supabaseStorage.js", () => ({
   deleteFile: vi.fn(),
 }));
 
-import { applyCatalogFilters } from "../server/src/services/resourceService.js";
-import { applyClientCatalogFilters } from "../mcp/src/catalogFilters.js";
+import { applyCatalogFilters, sortCatalogRows } from "../server/src/services/resourceService.js";
+import { catalogSortValues } from "../server/src/schemas/requests.js";
+import {
+  applyCatalogSort,
+  applyClientCatalogFilters,
+  CATALOG_SORT_VALUES,
+} from "../mcp/src/catalogFilters.js";
 import {
   catalogFilterParityMcpFilters,
   catalogFilterParityRows,
@@ -64,5 +69,20 @@ describe("catalog filter parity", () => {
 
     expect(mcpRows.map((row) => row.id)).toEqual(serverRows.map((row) => row.id));
     expect(new Set(mcpRows.map((row) => row.currency))).toEqual(new Set(["USDC"]));
+  });
+
+  it("keeps catalog sort values and sort=popular ordering identical between server and MCP", () => {
+    expect([...CATALOG_SORT_VALUES]).toEqual([...catalogSortValues]);
+    expect(catalogSortValues).toContain("popular");
+
+    const serverSorted = sortCatalogRows([...publicCatalogFilterParityRows], "popular");
+    const mcpSorted = applyCatalogSort([...publicCatalogFilterParityRows], "popular");
+
+    expect(serverSorted.map((row) => row.id)).toEqual([
+      "price-short",
+      "higher-price",
+      "price-padded",
+    ]);
+    expect(mcpSorted.map((row) => row.id)).toEqual(serverSorted.map((row) => row.id));
   });
 });
