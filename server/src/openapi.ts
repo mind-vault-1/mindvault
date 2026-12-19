@@ -333,6 +333,64 @@ export const openApiSpec = {
         },
       },
     },
+    "/publishers/{address}": {
+      get: {
+        tags: ["Publishers"],
+        summary: "Get public publisher profile with resource and sales stats",
+        operationId: "getPublicPublisherProfile",
+        parameters: [
+          {
+            name: "address",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+            description: "Publisher Stellar wallet address",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Public publisher profile (non-sensitive fields only)",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    name: { type: "string" },
+                    walletAddress: { type: "string" },
+                    joinedAt: { type: "string", format: "date-time" },
+                    stats: {
+                      type: "object",
+                      properties: {
+                        totalResources: { type: "integer" },
+                        listedResources: { type: "integer" },
+                        verifiedResources: { type: "integer" },
+                        totalSales: { type: "integer" },
+                        totalEarned: { type: "string" },
+                        currency: { type: "string", example: "USDC" },
+                      },
+                      required: [
+                        "totalResources",
+                        "listedResources",
+                        "verifiedResources",
+                        "totalSales",
+                        "totalEarned",
+                        "currency",
+                      ],
+                    },
+                  },
+                  required: ["id", "name", "walletAddress", "joinedAt", "stats"],
+                },
+              },
+            },
+          },
+          "404": {
+            description: "Publisher not found",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
     "/publishers/me": {
       get: {
         tags: ["Publishers"],

@@ -320,3 +320,49 @@ describe("GET /publishers/me/analytics — auth + aggregation (#294)", () => {
     });
   });
 });
+
+describe("GET /publishers/:address — public profile (#1384)", () => {
+  beforeEach(() => {
+    publishersLookupRows = [];
+    resourcesRows = [];
+    paymentsRows = [];
+  });
+
+  it("returns 404 for an unknown wallet address", async () => {
+    const res = await request(createTestApp()).get("/publishers/GUNKNOWN");
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("No publisher found for this wallet");
+  });
+
+  it("returns public profile with resource/sales stats and omits sensitive fields", async () => {
+    publishersLookupRows = [authedPublisher];
+    resourcesRows = [
+      { id: "res-1", listed: true, verificationStatus: "verified" },
+      { id: "res-2", listed: false, verificationStatus: "pending" },
+    ];
+    paymentsRows = [
+      { resourceId: "res-1", recipientAddress: "GALICE", amount: "4.50" },
+      { resourceId: "res-1", recipientAddress: "GALICE", amount: "5.50" },
+      { resourceId: "res-1", recipientAddress: "GOTHER", amount: "99.00" },
+    ];
+
+    const res = await request(createTestApp()).get("/publishers/GALICE");
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      id: "pub-1",
+      name: "Alice",
+      walletAddress: "GALICE",
+      joinedAt: "2026-01-01T00:00:00.000Z",
+      stats: {
+        totalResources: 2,
+        listedResources: 1,
+        verifiedResources: 1,
+        totalSales: 2,
+        totalEarned: "10.0000",
+        currency: "USDC",
+      },
+    });
+    expect(res.body).not.toHaveProperty("email");
+    expect(res.body).not.toHaveProperty("apiKeyHash");
+  });
+});
