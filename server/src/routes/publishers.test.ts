@@ -320,3 +320,96 @@ describe("GET /publishers/me/analytics — auth + aggregation (#294)", () => {
     });
   });
 });
+
+describe("GET /publishers/me/analytics.csv — CSV export (#1386)", () => {
+  beforeEach(() => {
+    publishersLookupRows = [authedPublisher];
+    resourcesRows = [];
+    paymentsRows = [];
+  });
+
+  it("returns 401 when the x-api-key header is missing or invalid", async () => {
+    const missing = await request(createTestApp()).get("/publishers/me/analytics.csv");
+    expect(missing.status).toBe(401);
+
+    publishersLookupRows = [];
+    const invalid = await request(createTestApp())
+      .get("/publishers/me/analytics.csv")
+      .set("x-api-key", "mv_wrong-key");
+    expect(invalid.status).toBe(401);
+  });
+
+  it("returns header-only CSV with attachment headers when publisher has no resources", async () => {
+    const res = await request(createTestApp())
+      .get("/publishers/me/analytics.csv")
+      .set("x-api-key", VALID_API_KEY);
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("text/csv");
+    expect(res.headers["content-disposition"]).toContain('filename="publisher-analytics.csv"');
+    expect(res.text).toBe(
+      "resource_id,title,price,verification_status,listed,total_sales,total_earned,currency,created_at,access_url\n",
+    );
+  });
+
+  it("exports per-resource sales and escapes commas, quotes, and newlines per RFC 4180", async () => {
+    resourcesRows = [
+      {
+        id: "res-1",
+        title: 'AI Guide, "2nd Edition"\nVol 1',
+        price: "12.50",
+        verificationStatus: "verified",
+        listed: true,
+        createdAt: new Date("2026-02-01T10:00:00.000Z"),
+      },
+      {
+        id: "res-2",
+        title: "Plain Title",
+        price: "2.00",
+        verificationStatus: "pending",
+        listed: false,
+        createdAt: new Date("2026-02-02T12:00:00.000Z"),
+      },
+    ];
+    paymentsRows = [
+      {
+        id: "pay-1",
+        resourceId: "res-1",
+        payerAddress: "GBUYER1",
+        recipientAddress: "GALICE",
+        amount: "12.50",
+        paidAt: new Date("2026-02-03T00:00:00.000Z"),
+      },
+      {
+        id: "pay-2",
+        resourceId: "res-1",
+        payerAddress: "GBUYER2",
+        recipientAddress: "GALICE",
+        amount: "12.50",
+        paidAt: new Date("2026-02-04T00:00:00.000Z"),
+      },
+      {
+        id: "pay-3",
+        resourceId: "res-1",
+        payerAddress: "GBUYER3",
+        recipientAddress: "GOTHER",
+        amount: "99.00",
+        paidAt: new Date("2026-02-05T00:00:00.000Z"),
+      },
+    ];
+
+    const res = await request(createTestApp())
+      .get("/publishers/me/analytics.csv")
+      .set("x-api-key", VALID_API_KEY);
+
+    expect(res.status).toBe(200);
+    expect(res.text).toBe(
+      [
+        "resource_id,title,price,verification_status,listed,total_sales,total_earned,currency,created_at,access_url",
+        'res-1,"AI Guide, ""2nd Edition""\nVol 1",12.50,verified,true,2,25.0000,USDC,2026-02-01T10:00:00.000Z,http://localhost:4021/resources/res-1',
+        "res-2,Plain Title,2.00,pending,false,0,0.0000,USDC,2026-02-02T12:00:00.000Z,http://localhost:4021/resources/res-2",
+        "",
+      ].join("\n"),
+    );
+  });
+});

@@ -7,6 +7,7 @@ import { eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { publishers, resources, payments } from "../db/schema.js";
 import { config } from "../config.js";
+import { serializeCsv } from "../utils/csv.js";
 
 const router: RouterType = Router();
 
@@ -72,10 +73,7 @@ router.get("/publishers/me/resources", apiKeyAuth, async (req, res) => {
   res.json(resources);
 });
 
-// GET /publishers/me/analytics — earnings and stats (authenticated)
-router.get("/publishers/me/analytics", apiKeyAuth, async (req, res) => {
-  const publisherId = req.publisher!.id;
-
+async function getPublisherAnalyticsData(publisherId: string, walletAddress: string) {
   // Get all resources for this publisher
   const pubResources = await db
     .select({
@@ -110,7 +108,7 @@ router.get("/publishers/me/analytics", apiKeyAuth, async (req, res) => {
   // Compute per-resource stats
   const resourceStats = pubResources.map((r) => {
     const resourcePayments = allPayments.filter(
-      (p) => p.resourceId === r.id && p.recipientAddress === req.publisher!.walletAddress,
+      (p) => p.resourceId === r.id && p.recipientAddress === walletAddress,
     );
     const totalEarned = resourcePayments.reduce((sum, p) => sum + parseFloat(p.amount), 0);
     return {
@@ -132,9 +130,7 @@ router.get("/publishers/me/analytics", apiKeyAuth, async (req, res) => {
   });
 
   // Summary
-  const validPayments = allPayments.filter(
-    (p) => p.recipientAddress === req.publisher!.walletAddress,
-  );
+  const validPayments = allPayments.filter((p) => p.recipientAddress === walletAddress);
   const totalEarned = validPayments.reduce((sum, p) => sum + parseFloat(p.amount), 0);
   const totalSales = validPayments.length;
   const totalResources = pubResources.length;
@@ -143,7 +139,7 @@ router.get("/publishers/me/analytics", apiKeyAuth, async (req, res) => {
   const rejectedResources = pubResources.filter((r) => r.verificationStatus === "rejected").length;
   const pendingResources = pubResources.filter((r) => r.verificationStatus === "pending").length;
 
-  res.json({
+  return {
     summary: {
       totalEarned: totalEarned.toFixed(4),
       currency: "USDC",
@@ -157,7 +153,46 @@ router.get("/publishers/me/analytics", apiKeyAuth, async (req, res) => {
       },
     },
     resources: resourceStats,
-  });
+  };
+}
+
+// GET /publishers/me/analytics — earnings and stats (authenticated)
+router.get("/publishers/me/analytics", apiKeyAuth, async (req, res) => {
+  const data = await getPublisherAnalyticsData(req.publisher!.id, req.publisher!.walletAddress);
+  res.json(data);
+});
+
+// GET /publishers/me/analytics.csv — CSV export of per-resource earnings and stats (authenticated)
+router.get("/publishers/me/analytics.csv", apiKeyAuth, async (req, res) => {
+  const data = await getPublisherAnalyticsData(req.publisher!.id, req.publisher!.walletAddress);
+  const headers = [
+    "resource_id",
+    "title",
+    "price",
+    "verification_status",
+    "listed",
+    "total_sales",
+    "total_earned",
+    "currency",
+    "created_at",
+    "access_url",
+  ];
+  const rows = data.resources.map((r) => [
+    r.id,
+    r.title,
+    r.price,
+    r.verificationStatus,
+    r.listed,
+    r.totalSales,
+    r.totalEarned,
+    data.summary.currency,
+    r.createdAt,
+    r.accessUrl,
+  ]);
+
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", 'attachment; filename="publisher-analytics.csv"');
+  res.send(serializeCsv(headers, rows));
 });
 
 // GET /publishers/leaderboard — public creator leaderboard
