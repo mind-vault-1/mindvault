@@ -44,6 +44,7 @@ import {
   submitSignedTx,
 } from "../services/registryClient.js";
 import { parsePayerFromXPayment } from "../lib/parseXPayment.js";
+import { computeWeakEtag, matchesIfNoneMatch } from "../utils/etag.js";
 
 const router: RouterType = Router();
 
@@ -184,12 +185,20 @@ router.get("/resources", async (req, res) => {
   res.setHeader("X-Offset", String(offset));
   if (nextOffset !== null) res.setHeader("X-Next-Offset", String(nextOffset));
 
-  res.json(
-    catalog.map((r) => ({
-      ...r,
-      accessUrl: `${config.BASE_URL}/resources/${r.id}`,
-    })),
-  );
+  const payload = catalog.map((r) => ({
+    ...r,
+    accessUrl: `${config.BASE_URL}/resources/${r.id}`,
+  }));
+  const body = JSON.stringify(payload);
+  const etag = computeWeakEtag(body);
+
+  res.setHeader("ETag", etag);
+  if (matchesIfNoneMatch(req.header("if-none-match"), etag)) {
+    res.status(304).end();
+    return;
+  }
+
+  res.type("application/json").send(body);
 });
 
 // GET /resources/:id/meta — resource preview (public)
