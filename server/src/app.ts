@@ -21,6 +21,7 @@ import metricsRouter from "./routes/metrics.js";
 export function createApp(): Express {
   const app = express();
 
+  app.set("trust proxy", config.TRUST_PROXY);
   app.use(securityHeaders());
   app.use(compression());
   app.use(corsMiddleware());

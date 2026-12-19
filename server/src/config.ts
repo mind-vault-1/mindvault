@@ -6,12 +6,14 @@ import {
   validateNetworkConfig,
 } from "@mindvault/registry-client";
 import { rootLogger } from "./lib/logger.js";
+import { trustProxySchema } from "./lib/trustProxy.js";
 
 const envWithDefaults = applyNetworkEnvDefaults(process.env);
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   PORT: z.coerce.number().default(4021),
+  TRUST_PROXY: trustProxySchema,
   BASE_URL: z.string().default("http://localhost:4021"),
   WEB_APP_URL: z.string().url().default("http://localhost:5173"),
   ALLOWED_ORIGINS: z.string().optional(),
