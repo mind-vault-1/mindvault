@@ -1,8 +1,12 @@
 import { Router, type Router as RouterType } from "express";
 import { apiKeyAuth } from "../middleware/apiKeyAuth.js";
 import { validate } from "../middleware/validate.js";
-import { publisherRegisterSchema } from "../schemas/requests.js";
-import { registerPublisher, getPublisherResources } from "../services/publisherService.js";
+import { publisherRegisterSchema, publisherWebhookUpdateSchema } from "../schemas/requests.js";
+import {
+  registerPublisher,
+  getPublisherResources,
+  updatePublisherWebhook,
+} from "../services/publisherService.js";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { publishers, resources, payments } from "../db/schema.js";
@@ -13,12 +17,14 @@ const router: RouterType = Router();
 // POST /publishers — register a new publisher (public)
 router.post("/publishers", validate(publisherRegisterSchema), async (req, res) => {
   try {
-    const { publisher, apiKey } = await registerPublisher(req.body);
+    const { publisher, apiKey, webhookSecret } = await registerPublisher(req.body);
     res.status(201).json({
       id: publisher.id,
       name: publisher.name,
       email: publisher.email,
       walletAddress: publisher.walletAddress,
+      ...(publisher.webhookUrl ? { webhookUrl: publisher.webhookUrl } : {}),
+      ...(webhookSecret ? { webhookSecret } : {}),
       apiKey, // shown once — store it securely
       createdAt: publisher.createdAt,
     });
@@ -62,9 +68,28 @@ router.get("/publishers/me", apiKeyAuth, async (req, res) => {
     name: pub.name,
     email: pub.email,
     walletAddress: pub.walletAddress,
+    webhookUrl: pub.webhookUrl ?? null,
     createdAt: pub.createdAt,
   });
 });
+
+// PATCH /publishers/me/webhook — configure or remove purchase webhook URL (authenticated)
+router.patch(
+  "/publishers/me/webhook",
+  apiKeyAuth,
+  validate(publisherWebhookUpdateSchema),
+  async (req, res) => {
+    const result = await updatePublisherWebhook(req.publisher!.id, req.body.webhookUrl);
+    if (!result) {
+      res.status(404).json({ error: "Publisher not found" });
+      return;
+    }
+    res.json({
+      webhookUrl: result.publisher.webhookUrl ?? null,
+      webhookSecret: result.webhookSecret,
+    });
+  },
+);
 
 // GET /publishers/me/resources — own resources (authenticated)
 router.get("/publishers/me/resources", apiKeyAuth, async (req, res) => {

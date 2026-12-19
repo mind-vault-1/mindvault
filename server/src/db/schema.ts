@@ -27,6 +27,24 @@ export const onchainStatusEnum = pgEnum("onchain_status_enum", [
   "failed",
 ]);
 
+export const webhookDeliveryStatusEnum = pgEnum("webhook_delivery_status", [
+  "pending",
+  "delivered",
+  "failed",
+]);
+
+export interface PurchaseWebhookPayload {
+  event: "purchase.completed";
+  paymentId: string;
+  resourceId: string;
+  resourceTitle: string;
+  payerAddress: string;
+  recipientAddress: string;
+  amount: string;
+  currency: "USDC";
+  paidAt: string;
+}
+
 // Publishers — humans or AI agents that publish resources
 export const publishers = pgTable("publishers", {
   id: text("id")
@@ -36,6 +54,8 @@ export const publishers = pgTable("publishers", {
   email: text("email").notNull().unique(),
   walletAddress: text("wallet_address").notNull(),
   apiKeyHash: text("api_key_hash").notNull(),
+  webhookUrl: text("webhook_url"),
+  webhookSecret: text("webhook_secret"),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 
@@ -119,5 +139,35 @@ export const payments = pgTable(
   (table) => ({
     // Payment history is queried per payer wallet (#285).
     payerAddressIdx: index("idx_payments_payer_address").on(table.payerAddress),
+  }),
+);
+
+// Outbound purchase webhook deliveries — retried with backoff by webhookWorker (#1387)
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => createId()),
+    publisherId: text("publisher_id")
+      .notNull()
+      .references(() => publishers.id),
+    paymentId: text("payment_id")
+      .notNull()
+      .references(() => payments.id),
+    resourceId: text("resource_id")
+      .notNull()
+      .references(() => resources.id),
+    webhookUrl: text("webhook_url").notNull(),
+    payload: jsonb("payload").$type<PurchaseWebhookPayload>().notNull(),
+    status: webhookDeliveryStatusEnum("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at").defaultNow().notNull(),
+    lastError: text("last_error"),
+    deliveredAt: timestamp("delivered_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => ({
+    pendingIdx: index("idx_webhook_deliveries_pending").on(table.status, table.nextAttemptAt),
   }),
 );

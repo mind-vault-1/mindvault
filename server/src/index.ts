@@ -13,6 +13,7 @@ import { pgClient } from "./db/client.js";
 import { startPoolMetrics, stopPoolMetrics } from "./db/client.js";
 import { startRetryPendingWorker, stopRetryPendingWorker } from "./workers/retryPendingWorker.js";
 import { startEventListener, stopEventListener } from "./workers/eventListener.js";
+import { startWebhookWorker, stopWebhookWorker } from "./workers/webhookWorker.js";
 import { closeRateLimitStore } from "./lib/rateLimit/index.js";
 
 initSentry();
@@ -32,6 +33,7 @@ const server: Server = app.listen(config.PORT, () => {
 
   startRetryPendingWorker();
   startEventListener();
+  startWebhookWorker();
   startPoolMetrics();
 });
 
@@ -43,6 +45,7 @@ async function gracefulShutdown(signal: string): Promise<void> {
 
   stopRetryPendingWorker();
   stopEventListener();
+  void stopWebhookWorker();
   stopPoolMetrics();
 
   // Stop passing readiness checks so load balancers drain us before we close.

@@ -55,14 +55,18 @@ vi.mock("../config.js", () => ({
   config: { BASE_URL: "http://localhost:4021" },
 }));
 
-const { mockRegisterPublisher, mockGetPublisherResources } = vi.hoisted(() => ({
-  mockRegisterPublisher: vi.fn(),
-  mockGetPublisherResources: vi.fn(),
-}));
+const { mockRegisterPublisher, mockGetPublisherResources, mockUpdatePublisherWebhook } = vi.hoisted(
+  () => ({
+    mockRegisterPublisher: vi.fn(),
+    mockGetPublisherResources: vi.fn(),
+    mockUpdatePublisherWebhook: vi.fn(),
+  }),
+);
 
 vi.mock("../services/publisherService.js", () => ({
   registerPublisher: mockRegisterPublisher,
   getPublisherResources: mockGetPublisherResources,
+  updatePublisherWebhook: mockUpdatePublisherWebhook,
 }));
 
 import publisherRouter from "./publishers.js";
@@ -318,5 +322,87 @@ describe("GET /publishers/me/analytics — auth + aggregation (#294)", () => {
       totalSales: 1,
       totalEarned: "5.0000",
     });
+  });
+});
+
+describe("Publisher webhook configuration (#1387)", () => {
+  beforeEach(() => {
+    publishersLookupRows = [authedPublisher];
+    mockRegisterPublisher.mockReset();
+    mockUpdatePublisherWebhook.mockReset();
+  });
+
+  it("accepts optional webhookUrl on POST /publishers and returns webhookSecret once", async () => {
+    mockRegisterPublisher.mockResolvedValue({
+      publisher: {
+        id: "pub-2",
+        name: "Bob",
+        email: "bob@example.com",
+        walletAddress: "GBOB",
+        webhookUrl: "https://bob.example.com/webhooks/purchase",
+        createdAt: new Date("2026-01-01"),
+      },
+      apiKey: "mv_bobkey",
+      webhookSecret: "whsec_bobsecret",
+    });
+
+    const res = await request(createTestApp()).post("/publishers").send({
+      name: "Bob",
+      email: "bob@example.com",
+      walletAddress: "GBOB",
+      webhookUrl: "https://bob.example.com/webhooks/purchase",
+    });
+
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      webhookUrl: "https://bob.example.com/webhooks/purchase",
+      webhookSecret: "whsec_bobsecret",
+    });
+  });
+
+  it("rejects non-http(s) webhookUrl on registration and PATCH /publishers/me/webhook", async () => {
+    const reg = await request(createTestApp()).post("/publishers").send({
+      name: "Bob",
+      email: "bob@example.com",
+      walletAddress: "GBOB",
+      webhookUrl: "ftp://bob.example.com/hook",
+    });
+    expect(reg.status).toBe(400);
+
+    const patch = await request(createTestApp())
+      .patch("/publishers/me/webhook")
+      .set("x-api-key", VALID_API_KEY)
+      .send({ webhookUrl: "javascript:alert(1)" });
+    expect(patch.status).toBe(400);
+    expect(mockUpdatePublisherWebhook).not.toHaveBeenCalled();
+  });
+
+  it("updates and clears webhookUrl via PATCH /publishers/me/webhook", async () => {
+    mockUpdatePublisherWebhook.mockResolvedValueOnce({
+      publisher: { ...authedPublisher, webhookUrl: "https://alice.example.com/hook" },
+      webhookSecret: "whsec_alicesecret",
+    });
+
+    const setRes = await request(createTestApp())
+      .patch("/publishers/me/webhook")
+      .set("x-api-key", VALID_API_KEY)
+      .send({ webhookUrl: "https://alice.example.com/hook" });
+    expect(setRes.status).toBe(200);
+    expect(setRes.body).toEqual({
+      webhookUrl: "https://alice.example.com/hook",
+      webhookSecret: "whsec_alicesecret",
+    });
+
+    mockUpdatePublisherWebhook.mockResolvedValueOnce({
+      publisher: { ...authedPublisher, webhookUrl: null },
+      webhookSecret: null,
+    });
+
+    const clearRes = await request(createTestApp())
+      .patch("/publishers/me/webhook")
+      .set("x-api-key", VALID_API_KEY)
+      .send({ webhookUrl: null });
+    expect(clearRes.status).toBe(200);
+    expect(clearRes.body).toEqual({ webhookUrl: null, webhookSecret: null });
   });
 });

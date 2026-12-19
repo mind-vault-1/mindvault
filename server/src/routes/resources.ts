@@ -44,6 +44,7 @@ import {
   submitSignedTx,
 } from "../services/registryClient.js";
 import { parsePayerFromXPayment } from "../lib/parseXPayment.js";
+import { enqueuePurchaseWebhook } from "../workers/webhookWorker.js";
 
 const router: RouterType = Router();
 
@@ -267,6 +268,27 @@ router.get("/resources/:id", dynamicPaywall, async (req, res) => {
       amount: resource.price,
     })
     .returning();
+
+  // Enqueue signed purchase webhook notification (best-effort; never blocks delivery)
+  if (resource.publisherId && payment) {
+    try {
+      await enqueuePurchaseWebhook({
+        publisherId: resource.publisherId,
+        paymentId: payment.id,
+        resourceId: resource.id,
+        resourceTitle: resource.title ?? "",
+        payerAddress: payment.payerAddress,
+        recipientAddress: payment.recipientAddress,
+        amount: payment.amount,
+        paidAt: payment.paidAt,
+      });
+    } catch (err) {
+      getLogger().warn(
+        { event: "webhook_enqueue_error", paymentId: payment.id, resourceId: resource.id, err },
+        "failed to enqueue purchase webhook notification",
+      );
+    }
+  }
 
   if (resource.resourceType === "link") {
     res.json({

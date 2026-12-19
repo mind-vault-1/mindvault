@@ -1,10 +1,23 @@
 import { z } from "zod/v4";
 
+export const webhookUrlSchema = z
+  .url()
+  .refine((value) => value.startsWith("https://") || value.startsWith("http://"), {
+    message: "webhookUrl must use http or https",
+  });
+
 export const publisherRegisterSchema = z
   .object({
     name: z.string().min(1),
     email: z.email(),
     walletAddress: z.string().min(1),
+    webhookUrl: webhookUrlSchema.optional(),
+  })
+  .strict();
+
+export const publisherWebhookUpdateSchema = z
+  .object({
+    webhookUrl: webhookUrlSchema.nullable(),
   })
   .strict();
 
