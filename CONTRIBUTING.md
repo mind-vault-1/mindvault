@@ -46,6 +46,7 @@ contract.
 ## Local setup
 
 See the complete **[Local Setup Guide](docs/local-setup.md)** to get from a fresh clone to a running server and web app.
+For web translations, see the [i18n contribution guide](docs/web-i18n.md).
 
 ### First contribution: contract-only
 
