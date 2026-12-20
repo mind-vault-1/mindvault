@@ -3160,6 +3160,20 @@ impl VaultRegistry {
         Ok(())
     }
 
+    /// Read the address a pending ownership transfer for `id` targets, or
+    /// `None` when no transfer is proposed — including after the proposal
+    /// has been accepted or cancelled. Bumps the entry's TTL on a
+    /// successful read.
+    pub fn get_pending_transfer(env: Env, id: String) -> Option<Address> {
+        Self::validate_resource_id(&id).ok()?;
+        let key = DataKey::PendingTransfer(id);
+        let pending: Option<Address> = env.storage().persistent().get(&key);
+        if pending.is_some() {
+            Self::bump_persistent(&env, &key);
+        }
+        pending
+    }
+
     /// Set a resource's creator-controlled listing state. Only
     /// `Listed <-> Delisted` transitions are accepted; all other lifecycle
     /// states reject this method with `InvalidLifecycleTransition`.

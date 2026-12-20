@@ -1640,6 +1640,67 @@ fn new_owner_can_propose_and_cancel_new_transfer_after_acceptance() {
     assert_eq!(client.get(&id).creator, new_owner);
 }
 
+// ── get_pending_transfer read (#1347) ─────────────────────────────────────────
+
+/// A proposed transfer is readable: `get_pending_transfer` returns the
+/// target address while the proposal is outstanding, and `None` for an id
+/// with no proposal at all.
+#[test]
+fn get_pending_transfer_returns_target_while_proposed() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "pendread1");
+    let proposed = Address::generate(&env);
+    client.register(
+        &creator,
+        &id,
+        &100i128,
+        &String::from_str(&env, "ipfs://m"),
+        &empty_tags(&env),
+    );
+
+    assert_eq!(client.get_pending_transfer(&id), None);
+    client.propose_transfer(&id, &proposed);
+    assert_eq!(client.get_pending_transfer(&id), Some(proposed));
+}
+
+/// Once accepted, the pending entry is removed and the read returns `None`.
+#[test]
+fn get_pending_transfer_none_after_accept() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "pendread2");
+    let new_owner = Address::generate(&env);
+    client.register(
+        &creator,
+        &id,
+        &100i128,
+        &String::from_str(&env, "ipfs://m"),
+        &empty_tags(&env),
+    );
+    client.propose_transfer(&id, &new_owner);
+    client.accept_transfer(&id);
+
+    assert_eq!(client.get_pending_transfer(&id), None);
+}
+
+/// Once cancelled, the pending entry is removed and the read returns `None`.
+#[test]
+fn get_pending_transfer_none_after_cancel() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "pendread3");
+    let proposed = Address::generate(&env);
+    client.register(
+        &creator,
+        &id,
+        &100i128,
+        &String::from_str(&env, "ipfs://m"),
+        &empty_tags(&env),
+    );
+    client.propose_transfer(&id, &proposed);
+    client.cancel_transfer(&id);
+
+    assert_eq!(client.get_pending_transfer(&id), None);
+}
+
 #[test]
 fn set_listed_toggles_listing_state() {
     let (env, creator, client) = setup();
