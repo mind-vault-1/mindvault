@@ -36,9 +36,16 @@ No. MindVault uses HTTP 402 and wallet-signed payment proof instead of account-g
 
 Start with the transaction hash and the x402 response details. Confirm the USDC transfer settled on Stellar Explorer, then follow the checks in [x402 payment troubleshooting](x402-payment-troubleshooting.md). Operators can also compare local records with chain state using the reconciliation flow.
 
-### Are payments refundable?
+### How are refunds handled?
 
-Refunds are not built into the current protocol flow. Resource purchases are settled as on-chain USDC transfers from buyer to creator.
+MindVault never holds buyer funds, so a refund is a separate USDC transfer from the creator (or the platform) back to the buyer. The vault-registry contract does not move USDC; it records each refund against the original payment receipt so anyone can audit it. This is the direct-payment model chosen in the [refund and escrow ADR](adr-refund-escrow-mechanism.md); there is no on-chain escrow.
+
+- **Refund window.** When a payment receipt is settled, the contract stores a refund deadline of the settlement ledger plus the current refund window. The default window is 17,280 ledgers (about one day at ~5 s per ledger). The admin can change it with `set_refund_window` to anything from 1 ledger up to `MAX_REFUND_WINDOW_LEDGERS` (29 days); the change only applies to payments settled afterwards. `get_refund_deadline` returns the deadline for a settled receipt. The deadline is exclusive: from that ledger on, creator refunds fail with `InvalidPaymentTransition`.
+- **Partial refunds.** Refunds add up per payment receipt. You can record several partial refunds as long as their total does not exceed the original payment; a refund larger than what remains fails with `PaymentAmountMismatch`. `get_refunded_amount` and `get_remaining_refundable` show the running totals. Once the full amount has been refunded the receipt is final: `is_payment_fully_refunded` returns `true`, and both further refunds and settlement retries fail with `InvalidPaymentTransition`.
+- **Who can refund.** The creator who received the payment records a refund with `record_creator_refund` (or `record_creator_refund_reason`) before the deadline. That creator is fixed when the payment is recorded, so if ownership is transferred later the new owner cannot refund older purchases. The current admin can use `record_admin_refund` (or `record_admin_refund_with_reason`), which works without the creator's signature and after the deadline.
+- **Rules for every refund.** Only `Settled` receipts can be refunded. The recipient must be the original payer (otherwise `Unauthorized`). Each `refund_id` and refund `tx_hash` can be used only once. Refunds are blocked while the registry or payments are paused (`ContractPaused`). An optional `reason_hash` (up to 64 bytes) can point to an off-chain dispute record; the private text itself is never stored on-chain.
+
+Send the USDC transfer first, then record it: the contract stores the transfer's `tx_hash` but does not check what the transfer contains. Each recorded refund emits a `refund` event, and `get_refund` returns the stored `RefundReceipt`. The full rules are in the [contract refund flow](../contract/README.md#refund-flow).
 
 ## AI Agent Questions
 
@@ -71,4 +78,3 @@ The current documented demo flow uses Stellar testnet and testnet USDC. Producti
 ### Where can I inspect payments and contract state?
 
 Use Stellar Explorer for transaction hashes, wallet balances, and contract interactions. MindVault docs also include the [deployment runbook](deployment-runbook.md), [reconciliation guide](reconciliation.md), and [architecture overview](architecture.md) for operator-level debugging.
-
