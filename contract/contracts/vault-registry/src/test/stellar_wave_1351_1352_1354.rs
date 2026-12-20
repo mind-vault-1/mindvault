@@ -62,3 +62,83 @@ fn list_leases_by_holder_returns_capped_pages_as_a_vector() {
         0
     );
 }
+
+#[test]
+fn list_leases_by_resource_pages_past_expired_and_revoked_leases() {
+    let (env, creator, _admin, client) = setup_with_admin();
+    let settler = Address::generate(&env);
+    client.add_settler(&settler);
+    let id = register_priced(&env, &creator, &client, "lsr0", 100i128);
+
+    let holder_a = Address::generate(&env);
+    let holder_b = Address::generate(&env);
+    let holder_c = Address::generate(&env);
+    let holder_d = Address::generate(&env);
+    let day_amount = LEASE_DAY_MULTIPLIER * 100;
+
+    client.record_lease(
+        &settler,
+        &holder_a,
+        &id,
+        &LeaseTier::Day,
+        &day_amount,
+        &String::from_str(&env, "txa"),
+    );
+    client.record_lease(
+        &settler,
+        &holder_b,
+        &id,
+        &LeaseTier::Day,
+        &day_amount,
+        &String::from_str(&env, "txb"),
+    );
+    // The resource creator revokes holder_b's lease.
+    client.revoke_lease(&id, &holder_b);
+
+    // holder_c's Hour lease expires before the assertions below run.
+    env.ledger().set_sequence_number(100);
+    client.record_lease(
+        &settler,
+        &holder_c,
+        &id,
+        &LeaseTier::Hour,
+        &(LEASE_HOUR_MULTIPLIER * 100),
+        &String::from_str(&env, "txc"),
+    );
+    env.ledger().set_sequence_number(100 + LEASE_HOUR_LEDGERS);
+
+    client.record_lease(
+        &settler,
+        &holder_d,
+        &id,
+        &LeaseTier::Day,
+        &day_amount,
+        &String::from_str(&env, "txd"),
+    );
+
+    // Only access-granting leases come back, in first-recorded order.
+    let active = client.list_leases_by_resource(&id, &0u32, &20u32);
+    assert_eq!(active.len(), 2);
+    assert_eq!(active.get(0).unwrap().holder, holder_a);
+    assert_eq!(active.get(1).unwrap().holder, holder_d);
+
+    // A one-item scan advances the cursor past the revoked and expired
+    // entries without returning them, so paging always terminates.
+    assert_eq!(client.list_leases_by_resource(&id, &0u32, &1u32).len(), 1);
+    assert_eq!(client.list_leases_by_resource(&id, &1u32, &1u32).len(), 0);
+    assert_eq!(client.list_leases_by_resource(&id, &2u32, &1u32).len(), 0);
+    assert_eq!(client.list_leases_by_resource(&id, &3u32, &1u32).len(), 1);
+
+    // The limit is capped the same way other page reads cap it.
+    assert_eq!(
+        client.list_leases_by_resource(&id, &0u32, &u32::MAX).len(),
+        2
+    );
+
+    // An unknown resource has an empty index rather than an error.
+    let missing = String::from_str(&env, "nosuchres");
+    assert_eq!(
+        client.list_leases_by_resource(&missing, &0u32, &20u32).len(),
+        0
+    );
+}

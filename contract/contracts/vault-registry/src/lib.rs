@@ -431,6 +431,7 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("get_lease", "—"),
     ("list_holder_leases", "—"),
     ("list_leases_by_holder", "—"),
+    ("list_leases_by_resource", "—"),
     ("get_lease_statuses", "—"),
     ("lease_is_active", "—"),
     ("lease_price", "—"),
@@ -1538,6 +1539,10 @@ pub enum DataKeyExt {
     TombstoneCount,
     /// Tombstone history entry at a 0-based position.
     Tombstone(u32),
+    /// Ordered holders with a recorded lease on a resource, used by
+    /// `list_leases_by_resource` so a creator can enumerate who holds a
+    /// lease without already knowing the holder addresses.
+    ResourceLeaseIndex(String),
 }
 
 /// Payload of every role grant/revoke event (`addverif`/`rmverif`,
@@ -7820,6 +7825,55 @@ impl VaultRegistry {
         Self::list_holder_leases(env, holder, Some(cursor), limit).items
     }
 
+    /// Return a bounded vector of the leases on `resource_id` that currently
+    /// grant access, in the order the holders' leases were first recorded.
+    ///
+    /// The holder index is maintained by `write_lease` (the shared body of
+    /// `buy_lease` / `record_lease`), so a creator can enumerate lease
+    /// holders without knowing them in advance.
+    ///
+    /// - `cursor` is the index to resume from; pass `0` for the first page.
+    ///   The scan always advances by the effective page size, so the next
+    ///   call resumes at `cursor + limit` even when entries were skipped.
+    /// - `limit` is clamped to `1..=LIST_PAGE_CAP` (20), the same cap every
+    ///   other page read applies.
+    /// - Pending, revoked, and expired leases are skipped with the same
+    ///   predicate used by `lease_is_active`, so only leases that actually
+    ///   grant access are returned; the cursor still advances past them so
+    ///   paging always terminates.
+    /// - An unknown resource returns an empty vector.
+    pub fn list_leases_by_resource(
+        env: Env,
+        resource_id: String,
+        cursor: u32,
+        limit: u32,
+    ) -> Vec<Lease> {
+        let limit = limit.clamp(1, LIST_PAGE_CAP);
+        let index_key = DataKeyExt::ResourceLeaseIndex(resource_id.clone());
+        let index: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&index_key)
+            .unwrap_or_else(|| Vec::new(&env));
+        if index.len() != 0 {
+            Self::bump_persistent(&env, &index_key);
+        }
+
+        let start = cursor.min(index.len());
+        let end = start.saturating_add(limit).min(index.len());
+        let mut items = Vec::new(&env);
+        for position in start..end {
+            let holder = index.get(position).unwrap();
+            let key = DataKey::Lease(resource_id.clone(), holder);
+            if let Some(lease) = env.storage().persistent().get::<DataKey, Lease>(&key) {
+                if Self::lease_grants_access(&env, &lease) {
+                    items.push_back(lease);
+                }
+            }
+        }
+        items
+    }
+
     /// Renew an active, unexpired lease. Only the holder may renew it.
     /// Renewal extends the existing expiry by the selected tier's duration and
     /// requires the exact current tier price. Emits `leasernew`.
@@ -9656,6 +9710,28 @@ impl VaultRegistry {
             index.push_back(lease.resource_id.clone());
             env.storage().persistent().set(&index_key, &index);
             Self::bump_persistent(env, &index_key);
+        }
+
+        // Maintain the resource-scoped index used by `list_leases_by_resource`,
+        // with the same duplicate-free slot reuse as the holder index so the
+        // cursor stays deterministic across re-purchases.
+        let resource_index_key = DataKeyExt::ResourceLeaseIndex(lease.resource_id.clone());
+        let mut holders: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&resource_index_key)
+            .unwrap_or_else(|| Vec::new(env));
+        let mut seen_holder = false;
+        for position in 0..holders.len() {
+            if holders.get(position).unwrap() == lease.holder {
+                seen_holder = true;
+                break;
+            }
+        }
+        if !seen_holder {
+            holders.push_back(lease.holder.clone());
+            env.storage().persistent().set(&resource_index_key, &holders);
+            Self::bump_persistent(env, &resource_index_key);
         }
 
         // Track the resource price for the active-lease fee-config guard (#991).
