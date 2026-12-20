@@ -3,9 +3,7 @@
 Thanks for your interest in building MindVault! This guide gets you from a fresh
 clone to a running stack and a first pull request.
 
-MindVault is a payment-protected vault for digital resources on Stellar, using
-HTTP 402 and the x402 protocol. Everything runs on **Stellar testnet** — no real
-funds are at risk.
+MindVault is a payment-protected vault for digital resources built on Stellar, using HTTP 402 and the x402 protocol. All operations run exclusively on **Stellar testnet**, ensuring no real funds are at risk.
 
 ## Repository layout
 
@@ -22,6 +20,23 @@ is a separate Rust/Cargo workspace managed with the Stellar CLI.
 
 ## Prerequisites
 
+The repository contains two workspaces: `contract/` is a standalone Rust/Cargo
+workspace, and the rest is a pnpm workspace. You only need the tooling for the
+part you are changing.
+
+### Contract-only contributors
+
+- **Rust** (stable toolchain) and **cargo**
+- **Stellar CLI** — follow the
+  [Stellar smart contract setup guide](https://developers.stellar.org/docs/build/smart-contracts/getting-started/setup)
+- **Node.js 20+** and **pnpm** (`npm i -g pnpm`) only if you run the root
+  `pnpm contract:*` scripts or regenerate TypeScript bindings
+
+You do **not** need Supabase, a web app, or funded wallets to build and test the
+contract.
+
+### Full-stack contributors
+
 - **Node.js 20+** and **pnpm** (`npm i -g pnpm`)
 - **Rust** + the **Stellar CLI** for contract work — see
   [Stellar setup](https://developers.stellar.org/docs/build/smart-contracts/getting-started/setup)
@@ -31,6 +46,75 @@ is a separate Rust/Cargo workspace managed with the Stellar CLI.
 ## Local setup
 
 See the complete **[Local Setup Guide](docs/local-setup.md)** to get from a fresh clone to a running server and web app.
+
+### First contribution: contract-only
+
+You can go from a fresh clone to a focused PR without setting up Supabase, the
+web app, or wallets. The example below changes only the `vault-registry` crate;
+the helper functions and test layout are described in
+[`contract/README.md`](contract/README.md).
+
+1. Fork the repository, clone your fork, and enter the Rust workspace:
+
+   ```bash
+   git clone https://github.com/<your-account>/mindvault.git
+   cd mindvault/contract
+   ```
+
+2. Run the contract tests. This uses Cargo directly, so no root `pnpm install`
+   is needed:
+
+   ```bash
+   cargo test --manifest-path Cargo.toml
+   # equivalent root script, if you do have pnpm installed:
+   # pnpm contract:test
+   ```
+
+3. Make a focused change. For example, add a `#[test]` to
+   [`src/test/payment_ownership_binding.rs`](contract/contracts/vault-registry/src/test/payment_ownership_binding.rs)
+   that records a payment, transfers the resource, and asserts that
+   `try_settle_payment` returns `Err(Ok(Error::Unauthorized))`. The existing
+   tests in that file show the `setup_with_settler`, `register_default`, and
+   `String::from_str` patterns to follow. Tests written in that directory are
+   picked up through the `include!` list at the bottom of `src/test.rs`.
+
+4. Check formatting and the full local contract gate:
+
+   ```bash
+   cd contracts/vault-registry
+   cargo fmt --all -- --check
+   make preflight
+   ```
+
+   `make preflight` runs the tests, an optimized build, and the WASM size guard.
+   `make footprint` prints the storage-byte report; if your change widens a
+   stored struct, follow
+   [docs/contract-storage-migration.md](docs/contract-storage-migration.md) and
+   update [docs/contract-storage-footprint.md](docs/contract-storage-footprint.md).
+
+5. If the on-chain ABI changed (new method, changed argument, or changed
+   returned struct), Node.js and pnpm become required to regenerate the client
+   bindings:
+
+   ```bash
+   cd ../..
+   CONTRACT_WASM=contract/target/wasm32v1-none/release/vault_registry.wasm \
+     pnpm contract:bindings
+   ```
+
+   See [docs/registry-client-bindings.md](docs/registry-client-bindings.md) for
+   which generated files to commit. A test-only or doc-only change does not
+   need this step.
+
+**Compatibility and operational implications.** `contract/` has its own
+`Cargo.toml` and is not part of the pnpm workspace, so Cargo commands work
+without installing JavaScript dependencies. Conversely, the root
+`pnpm contract:*` scripts and binding generation do require pnpm and the
+Stellar CLI. CI runs Rust formatting, clippy, tests, and the footprint report
+alongside the JavaScript checks, so a contract-only PR still needs the full
+`make preflight` gate. Build output under `contract/target/` is ignored and
+must not be committed. Before proposing an upgrade, read the
+[contract upgrade checklist](docs/contract-upgrade-checklist.md).
 
 ## Smart contract development
 
@@ -143,17 +227,33 @@ curl -s -X POST http://localhost:4021/resources/<id>/ownership \
 
 1. **Fork** and create a branch: `git checkout -b feat/short-description`
 2. Keep changes focused — one logical change per PR.
-3. Run the full validation suite before pushing:
+3. **Install git hooks** (once per clone — runs automatically via `pnpm install`):
+   ```bash
+   pnpm install
+   ```
+   Husky installs a **pre-commit** hook that runs ESLint and Prettier on staged files
+   via [lint-staged](https://github.com/lint-staged/lint-staged), and a **commit-msg**
+   hook that validates [Conventional Commits](https://www.conventionalcommits.org/)
+   message formatting (matching the PR title linter in CI).
+4. Run the full validation suite before pushing:
    ```bash
    make validate
    ```
    This builds the registry client and server, runs tests, checks formatting/linting,
    and verifies doc links — all without requiring live secrets. If you only changed
    contracts, run `pnpm contract:test` separately (requires Rust + Stellar CLI).
-4. Use clear commit messages (e.g. `feat: add catalog search`, `fix: cors header`).
-5. Use Conventional Commits formatting for your PR titles (e.g., `feat: add catalog search` or `fix(auth): cors header`). PR titles are automatically linted, and non-conforming titles will fail CI.
-6. Open a PR against `main` describing **what** changed and **why**, and how you
+5. Use clear commit messages (e.g. `feat: add catalog search`, `fix: cors header`).
+6. Use Conventional Commits formatting for your PR titles (e.g., `feat: add catalog search` or `fix(auth): cors header`). PR titles are automatically linted, and non-conforming titles will fail CI. Commit messages are checked locally by the `commit-msg` hook.
+7. Open a PR against `main` describing **what** changed and **why**, and how you
    tested it.
+
+### Git hooks troubleshooting
+
+| Symptom                        | Fix                                                                   |
+| ------------------------------ | --------------------------------------------------------------------- |
+| Hooks not running after clone  | Run `pnpm install` (triggers the `prepare` script)                    |
+| Need to skip hooks temporarily | `git commit --no-verify` (use sparingly — CI will still catch issues) |
+| Commit message rejected        | Use `type: description` format, e.g. `feat: add PWA manifest`         |
 
 ## Good first issues
 
@@ -177,6 +277,29 @@ Issues and PRs use a small, consistent label taxonomy — `area:`, `type:`,
 lives in [`.github/labels.yml`](.github/labels.yml) and the full triage guide is
 in [`docs/LABELS.md`](docs/LABELS.md). Browse the `good first issue` and current
 `wave:` labels to find a starting point.
+
+## Releases
+
+MindVault uses automated releases powered by [release-please](https://github.com/google-github-actions/release-please-action). Releases are triggered automatically when commits following [Conventional Commits](https://www.conventionalcommits.org/) are merged to `main`.
+
+- **feat:** triggers a minor version bump (e.g., 1.0.0 → 1.1.0)
+- **fix:** triggers a patch version bump (e.g., 1.0.0 → 1.0.1)
+- **chore:** and other types do not trigger version bumps
+
+The release workflow:
+
+1. Detects new commits on `main`
+2. Determines the next semantic version based on commit types
+3. Creates a git tag and GitHub release
+4. Generates/updates `CHANGELOG.md` with release notes
+
+No manual release steps are required—just follow the Conventional Commits format for your PR titles and commit messages.
+
+For changes to the MCP tools, prompts, resources, schemas, annotations, or
+transport behavior, follow the [MCP protocol change policy](docs/mcp-protocol-change-policy.md)
+and [MCP package publish checklist](docs/mcp-publish-checklist.md). The latter
+distinguishes the repository's GitHub release workflow from optional npm
+publishing of `@mindvault/mcp`.
 
 ## Security
 

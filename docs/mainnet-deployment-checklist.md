@@ -182,3 +182,27 @@ curl -s $BASE/agent/status | jq .agent
 - [ ] Set up monitoring / alerting for server errors and failed payment settlements
 - [ ] Verify on [Stellar Expert (mainnet)](https://stellar.expert/explorer/public) that the contract is visible and the platform wallet address is correct
 - [ ] Update README links to point to the production deployment
+
+---
+
+## MCP mainnet guardrails
+
+When the MCP server runs with `STELLAR_NETWORK=mainnet` (or x402 `stellar:pubnet`), tools that **mutate state or spend funds** require an explicit confirmation. Read-only tools stay unrestricted.
+
+**Gated tools:** `mindvault_setup_wallet`, `mindvault_register`, `mindvault_publish`, `mindvault_buy`, `mindvault_register_onchain`, `mindvault_reset`, `mindvault_update_metadata`, `mindvault_set_price`, `mindvault_transfer_ownership`, `mindvault_set_listed`.
+
+**Confirm either:**
+
+1. Pass `confirmMainnet: true` on the tool call, or
+2. Set `MINDVAULT_ALLOW_MAINNET=1` on the MCP process (unlocks all gated tools for that process).
+
+**Safer defaults for `MINDVAULT_ALLOW_MAINNET` (#606):** the env override is parsed fail-safe. Only `1` / `true` / `yes` widen the policy to process-wide `allow-all`; everything else — unset, empty, `0` / `false` / `no` / `off`, and any unrecognized value — keeps per-call confirmation. A set value that unlocks nothing (an unexpanded `$MINDVAULT_ALLOW_MAINNET` template placeholder, `on`, `enabled`, a typo) is reported as a startup **warning** so the deployment mistake surfaces immediately; explicit denials stay quiet because they state intent. A typo in a safety setting fails towards *more* confirmation, never less.
+
+Without confirmation the tool returns a deterministic, agent-safe error (no secrets). Diagnostics also appear in `mindvault_registry_info` (`network`, `x402Network`, `mainnetDiagnostics`).
+
+```json
+{ "resourceId": "res-001", "confirmMainnet": true }
+```
+
+See also: [`docs/environment-variables.md`](./environment-variables.md) (`STELLAR_NETWORK`, `MINDVAULT_ALLOW_MAINNET`).
+

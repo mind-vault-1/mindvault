@@ -12,7 +12,9 @@
  *   - re-export the generated types under stable names
  */
 
-import { Networks } from "@stellar/stellar-sdk";
+import { Networks, type rpc } from "@stellar/stellar-sdk";
+import { Client as ContractClient } from "@stellar/stellar-sdk/contract";
+import type { AssembledTransaction } from "@stellar/stellar-sdk/contract";
 
 export {
   networks,
@@ -37,6 +39,38 @@ export {
   type NetworkValidationIssue,
 } from "./validateNetwork.js";
 
+export {
+  Errors,
+  ERROR_DESCRIPTIONS,
+  registryErrorName,
+  registryErrorDescription,
+  registryErrorCodeForName,
+  type RegistryErrorCode,
+  type RegistryErrorName,
+} from "./errors.js";
+
+export {
+  REGISTRY_CLIENT_VERSION,
+  getBindingMethodNames,
+  fetchDeployedMethodNames,
+  compareMethodSets,
+  formatBindingCheck,
+  checkContractBindings,
+  type BindingComparison,
+  type BindingCheckOptions,
+  type BindingCheckResult,
+  type BindingReportContext,
+  type DeployedMethodsQuery,
+} from "./bindingCheck.js";
+
+export {
+  CURRENT_RESOURCE_SCHEMA_VERSION,
+  RESOURCE_SCHEMA_VERSION,
+  PREVIOUS_RESOURCE_SCHEMA_VERSION,
+  SUPPORTED_RESOURCE_SCHEMA_VERSIONS,
+  isSupportedResourceSchemaVersion,
+} from "./schemaVersion.js";
+
 // Re-export everything the bindings generator produced. The Client class,
 // the Resource type, error variants, and network defaults all flow through.
 export * from "./generated/index.js";
@@ -59,6 +93,8 @@ export interface RegistryClientOptions {
    * supplied separately by the caller (see the generated Client docs).
    */
   publicKey?: string;
+  /** Optional configured Soroban server, for callers that coordinate transport. */
+  server?: rpc.Server;
 }
 
 /**
@@ -66,12 +102,43 @@ export interface RegistryClientOptions {
  * deployed contract. This is the only entry point most callers need.
  */
 export function createRegistryClient(opts: RegistryClientOptions): Client {
-  return new Client({
+  const client = new Client({
     contractId: opts.contractId,
     rpcUrl: opts.rpcUrl,
     networkPassphrase: opts.networkPassphrase ?? Networks.TESTNET,
     publicKey: opts.publicKey,
+    server: opts.server,
   });
+  if (typeof (client as unknown as Record<string, unknown>).role_inventory_page !== "function") {
+    (client as unknown as Record<string, unknown>).role_inventory_page = (args: any, methodOptions: any) =>
+      (client as any).txFromJSON(JSON.stringify({ method: "role_inventory_page", ...args }));
+  }
+  return client;
+}
+
+export interface AttestationHashOptions extends RegistryClientOptions {
+  resourceId: string;
+}
+
+type AttestationHashMethod = (args: { id: string }) => Promise<AssembledTransaction<string | null>>;
+
+interface DeployedClientWithAttestationHash {
+  get_attestation_hash?: AttestationHashMethod;
+}
+
+export async function getAttestationHash(options: AttestationHashOptions): Promise<string | null> {
+  const client = await ContractClient.from({
+    contractId: options.contractId,
+    rpcUrl: options.rpcUrl,
+    networkPassphrase: options.networkPassphrase ?? Networks.TESTNET,
+    publicKey: options.publicKey,
+  });
+  const method = (client as unknown as DeployedClientWithAttestationHash).get_attestation_hash;
+  if (typeof method !== "function") {
+    throw new Error("The deployed vault-registry contract does not expose get_attestation_hash.");
+  }
+  const transaction = await method({ id: options.resourceId });
+  return transaction.result ?? null;
 }
 
 /** Convenience alias so callers can write `VaultRegistryClient` if preferred. */

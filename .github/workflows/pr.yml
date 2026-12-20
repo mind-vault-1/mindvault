@@ -6,36 +6,52 @@ on:
       - main
       - master
     paths:
-      - 'server/**'
-      - 'web/**'
-      - 'packages/**'
-      - 'mcp/**'
-      - 'contract/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - '.eslintrc.cjs'
-      - '.prettierrc'
-      - 'prettier.config.js'
+      - "server/**"
+      - "web/**"
+      - "packages/**"
+      - "mcp/**"
+      - "contract/**"
+      - "docs/**"
+      - "scripts/**"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+      - ".eslintrc.cjs"
+      - ".prettierrc"
+      - "prettier.config.js"
 
 jobs:
   node-ci:
     name: Typecheck, build, lint, and tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
-          cache: 'pnpm'
+          node-version: "20"
+          cache: "pnpm"
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec eslint "server/src/**/*.{ts,tsx}" "web/src/**/*.{ts,tsx}" "packages/**/*.{ts,tsx}" "mcp/src/**/*.{ts,tsx}"
       - run: pnpm exec prettier --check "server/**/*.{ts,tsx,js,json,md}" "web/**/*.{ts,tsx,js,json,md}" "packages/**/*.{ts,tsx,js,json,md}" "mcp/**/*.{ts,tsx,js,json,md}"
       - run: pnpm run build:registry-client
+      # The contract method/event reference is generated from the checked-in
+      # bindings and EVENT_SCHEMA; a stale page must fail the PR.
+      - run: pnpm contract:reference:check
       - run: pnpm --filter @mindvault/server typecheck
       - run: pnpm --filter @mindvault/server build
       - run: pnpm --filter @mindvault/web build
+      # Build the MCP server, then start it the way an agent client does
+      # (node dist/index.js over stdio) and drive fixture-backed tool calls.
+      # Catches an install that compiles and packs but cannot boot or serve —
+      # the unit suites never start the process, so nothing else would.
+      - run: pnpm --filter @mindvault/mcp build
+      # The tool reference and summary are generated from mcp/src/tools.ts; a
+      # tool change without a regenerate leaves docs that describe the wrong
+      # surface. Fails when either committed file differs from what the
+      # generator writes (after the same prettier pass the commit hook runs).
+      - run: pnpm --filter @mindvault/mcp check-tool-docs
+      - run: pnpm --filter @mindvault/mcp smoke:install
       - run: pnpm test
 
   contract-ci:
@@ -43,12 +59,12 @@ jobs:
     runs-on: ubuntu-latest
     needs: node-ci
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rs/toolchain@v1
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
-          profile: minimal
-      - uses: actions/cache@v4
+          components: rustfmt, clippy
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry

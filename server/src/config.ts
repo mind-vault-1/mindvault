@@ -55,8 +55,20 @@ const envSchema = z.object({
     .string()
     .min(1, "REGISTRY_SECRET_KEY (deployer / owner secret) is required"),
 
+  // Metrics endpoint token — if set, requests to /metrics must supply it via
+  // Bearer auth or ?token=. If unset, the endpoint is disabled.
+  METRICS_TOKEN: z.string().optional(),
+
+  // Sentry error tracking — when DSN is set, unhandled errors are reported.
+  SENTRY_DSN: z.string().url().optional(),
+
   // Verification
   VERIFICATION_PRICE: z.string().default("0.10"),
+  // OpenRouter token pricing (USD per 1M tokens) used to estimate the cost of
+  // each verification (#283). Defaults track anthropic/claude-sonnet-4 list
+  // pricing; override per model if you change OPENROUTER_MODEL.
+  VERIFICATION_PROMPT_COST_PER_1M: z.coerce.number().nonnegative().default(3),
+  VERIFICATION_COMPLETION_COST_PER_1M: z.coerce.number().nonnegative().default(15),
 
   // Rate limiting (verify-content + publish)
   RATE_LIMIT_VERIFY_IP_MAX: z.coerce.number().default(10),
@@ -67,6 +79,14 @@ const envSchema = z.object({
   RATE_LIMIT_PUBLISH_IP_WINDOW_MS: z.coerce.number().default(60_000),
   RATE_LIMIT_PUBLISH_WALLET_MAX: z.coerce.number().default(10),
   RATE_LIMIT_PUBLISH_WALLET_WINDOW_MS: z.coerce.number().default(3_600_000),
+
+  // Optional Redis URL for a shared sliding-window rate-limit store (multi-instance).
+  REDIS_URL: z.string().url().optional(),
+
+  // Optional HMAC-SHA256 request signatures for publisher mutations (off by default).
+  REQUIRE_REQUEST_SIGNATURE: z.coerce.boolean().default(false),
+  // Max clock skew for X-Timestamp when signatures are required (default 5 minutes).
+  SIGNATURE_MAX_SKEW_MS: z.coerce.number().default(300_000),
 
   // Per-request timeout — slow upstreams (RPC, facilitator) return 503 instead
   // of hanging the connection.
@@ -79,6 +99,9 @@ const envSchema = z.object({
   // Short-lived cache for catalog/preview reads to cut DB load. Kept low so
   // newly published/delisted resources surface quickly.
   CATALOG_CACHE_TTL_MS: z.coerce.number().default(10_000),
+  // Max distinct filter/sort/pagination combinations cached for the catalog
+  // (#316). Bounds key cardinality; oldest entries are evicted (FIFO).
+  CATALOG_CACHE_MAX_KEYS: z.coerce.number().int().min(1).default(200),
 });
 
 const parsed = envSchema.safeParse(envWithDefaults);

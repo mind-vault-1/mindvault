@@ -6,7 +6,8 @@ let currentRows: unknown[] = [];
 const builder = {
   from: () => builder,
   innerJoin: () => builder,
-  where: () => Promise.resolve(currentRows),
+  where: () => builder,
+  orderBy: () => Promise.resolve(currentRows),
 };
 
 vi.mock("../db/client.js", () => ({
@@ -100,6 +101,19 @@ describe("catalog search", () => {
     const result = await listCatalog({ search: "stellar" });
     expect(result).toHaveLength(2);
     expect(result.map((r) => r.id)).toEqual(expect.arrayContaining(["1", "3"]));
+  });
+
+  it("matches canonically equivalent Unicode search terms", async () => {
+    currentRows = [
+      {
+        ...allResources[0],
+        id: "5",
+        title: "Café Guide",
+        description: "A guide with composed accents",
+      },
+    ];
+    const result = await listCatalog({ search: "Cafe\u0301   guide" });
+    expect(result.map((r) => r.id)).toEqual(["5"]);
   });
 
   it("returns an empty array when no resources match", async () => {
