@@ -8552,6 +8552,80 @@ fn settle_payment_twice_fails() {
     assert_eq!(res, Err(Ok(Error::InvalidPaymentTransition)));
 }
 
+// ── has_purchased read (#1348) ───────────────────────────────────────────────
+
+/// An escrowed (pending) receipt does not count as a purchase.
+#[test]
+fn has_purchased_false_while_payment_escrowed() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "haspend01");
+    let buyer = Address::generate(&env);
+
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "haspendr1"),
+        &id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "haspendx1"),
+    );
+
+    assert!(!client.has_purchased(&buyer, &id));
+    // A wallet that never paid for this resource has not purchased it.
+    assert!(!client.has_purchased(&Address::generate(&env), &id));
+}
+
+/// A settled receipt counts as a purchase.
+#[test]
+fn has_purchased_true_after_settlement() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "hasset01");
+    let buyer = Address::generate(&env);
+
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "hassetr1"),
+        &id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "hassetx1"),
+    );
+    client.settle_payment(&settler, &String::from_str(&env, "hassetr1"));
+
+    assert!(client.has_purchased(&buyer, &id));
+}
+
+/// A fully refunded receipt no longer counts as a purchase.
+#[test]
+fn has_purchased_false_after_full_refund() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "hasref01");
+    let buyer = Address::generate(&env);
+    let receipt_id = String::from_str(&env, "hasrefr1");
+
+    client.record_payment(
+        &settler,
+        &receipt_id,
+        &id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "hasrefx1"),
+    );
+    client.settle_payment(&settler, &receipt_id);
+    assert!(client.has_purchased(&buyer, &id));
+
+    client.record_creator_refund(
+        &creator,
+        &String::from_str(&env, "hasrefu1"),
+        &receipt_id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "hasrefx2"),
+    );
+
+    assert!(!client.has_purchased(&buyer, &id));
+}
+
 #[test]
 fn record_payment_duplicate_receipt_id_fails() {
     let (env, creator, _admin, settler, client) = setup_with_settler();

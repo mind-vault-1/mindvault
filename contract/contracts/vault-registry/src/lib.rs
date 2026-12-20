@@ -6481,6 +6481,50 @@ impl VaultRegistry {
         })
     }
 
+    /// Whether `buyer` has ever completed a purchase of `resource_id`.
+    /// Counts only receipts that are `Settled` and not fully refunded:
+    /// escrowed (pending) receipts and receipts whose full amount has been
+    /// refunded return `false`. Partially refunded receipts still count.
+    /// Returns `false` for malformed ids or a pair with no receipts.
+    pub fn has_purchased(env: Env, buyer: Address, resource_id: String) -> bool {
+        if Self::validate_resource_id(&resource_id).is_err() {
+            return false;
+        }
+        let page_key = DataKey::PaymentReceiptIds(resource_id, buyer);
+        let ids: Vec<String> = env
+            .storage()
+            .persistent()
+            .get(&page_key)
+            .unwrap_or_else(|| Vec::new(&env));
+        if ids.is_empty() {
+            return false;
+        }
+        Self::bump_persistent(&env, &page_key);
+        for i in 0..ids.len() {
+            let receipt_id = ids.get(i).unwrap();
+            let receipt: PaymentReceipt = match env
+                .storage()
+                .persistent()
+                .get(&DataKey::PaymentReceipt(receipt_id))
+            {
+                Some(receipt) => receipt,
+                None => continue,
+            };
+            if receipt.state != PaymentState::Settled {
+                continue;
+            }
+            if env
+                .storage()
+                .persistent()
+                .has(&DataKeyExt::PaymentFullyRefunded(receipt.receipt_id))
+            {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
     /// Record a completed creator-initiated refund for a settled payment.
     /// The transfer must already have occurred; the registry stores its hash
     /// as an audit anchor and does not custody or move USDC.
