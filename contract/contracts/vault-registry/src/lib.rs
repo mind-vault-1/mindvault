@@ -430,6 +430,7 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("revoke_lease", "creator"),
     ("get_lease", "—"),
     ("list_holder_leases", "—"),
+    ("list_leases_by_holder", "—"),
     ("get_lease_statuses", "—"),
     ("lease_is_active", "—"),
     ("lease_price", "—"),
@@ -7796,6 +7797,27 @@ impl VaultRegistry {
             items,
             next_cursor: if end < index.len() { Some(end) } else { None },
         }
+    }
+
+    /// Flat-vector form of [`list_holder_leases`]: a bounded page of the
+    /// leases that currently grant `holder` access, returned as a `Vec` so a
+    /// caller never needs to know any resource ids.
+    ///
+    /// - `cursor` is the index to resume from; pass `0` for the first page.
+    ///   The scan always advances by the effective page size, so the next
+    ///   call resumes at `cursor + limit` even when entries were skipped.
+    /// - `limit` is clamped to `1..=LIST_PAGE_CAP` (20), the same cap every
+    ///   other page read applies.
+    /// - Pending, revoked, and expired leases are skipped with the same
+    ///   predicate used by `lease_is_active`; callers that need an explicit
+    ///   end-of-list marker should use `list_holder_leases` instead.
+    pub fn list_leases_by_holder(
+        env: Env,
+        holder: Address,
+        cursor: u32,
+        limit: u32,
+    ) -> Vec<Lease> {
+        Self::list_holder_leases(env, holder, Some(cursor), limit).items
     }
 
     /// Renew an active, unexpired lease. Only the holder may renew it.
