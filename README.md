@@ -190,6 +190,10 @@ MindVault does not require Docker Compose. External services used locally:
 
 Wallet helpers live in `server/scripts/generate-wallet.ts` (run via `make wallets` or `pnpm generate-wallet`) and `server/scripts/setup-usdc.ts` (run via `make setup-usdc`).
 
+## Documentation
+
+- **[docs/README.md](docs/README.md)** — index of contract, server, MCP, web, and operations documentation.
+
 ## Architecture
 
 - **[docs/architecture.md](docs/architecture.md)** — how x402 + USDC handles payment and how the vault-registry contract is the on-chain source of truth for ownership, price, and content integrity. Includes a full system diagram.
