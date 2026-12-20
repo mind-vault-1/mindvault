@@ -435,6 +435,8 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("get_lease_statuses", "—"),
     ("lease_is_active", "—"),
     ("lease_price", "—"),
+    ("set_lease_config", "admin"),
+    ("get_lease_config", "—"),
     // ── TTL ───────────────────────────────────────────────────────────────
     ("extend_resource_ttl", "creator"),
     // ── Lease renewal ─────────────────────────────────────────────────────
@@ -1543,6 +1545,9 @@ pub enum DataKeyExt {
     /// `list_leases_by_resource` so a creator can enumerate who holds a
     /// lease without already knowing the holder addresses.
     ResourceLeaseIndex(String),
+    /// Admin-configured lease tier price multipliers. Absent from instance
+    /// storage means the compile-time `LEASE_*_MULTIPLIER` defaults apply.
+    LeaseConfig,
 }
 
 /// Payload of every role grant/revoke event (`addverif`/`rmverif`,
@@ -2005,6 +2010,22 @@ pub struct LeaseRenewalInfo {
     pub renewal_duration: u32,
     /// What the new expiry ledger would be after renewal.
     pub new_expiry_after_renewal: u32,
+}
+
+/// Admin-tunable lease tier price multipliers, stored in instance storage
+/// under `DataKeyExt::LeaseConfig`. When no config has been set, every
+/// multiplier falls back to its compile-time default
+/// (`LEASE_HOUR_MULTIPLIER` 1, `LEASE_DAY_MULTIPLIER` 5,
+/// `LEASE_WEEK_MULTIPLIER` 20).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaseConfig {
+    /// Price multiplier for `LeaseTier::Hour`.
+    pub hour_multiplier: i128,
+    /// Price multiplier for `LeaseTier::Day`.
+    pub day_multiplier: i128,
+    /// Price multiplier for `LeaseTier::Week`.
+    pub week_multiplier: i128,
 }
 
 // Spec export is disabled because this enum exceeds the XDR limit of 50
@@ -7461,12 +7482,13 @@ impl VaultRegistry {
     // ─── Time-limited access leases ──────────────────────────────────────────
 
     /// Price of a lease of `tier` on `resource_id`: the resource's current
-    /// per-request price times the tier's multiplier (`LEASE_*_MULTIPLIER`).
+    /// per-request price times the tier's multiplier (the admin-configured
+    /// [`LeaseConfig`] value, or `LEASE_*_MULTIPLIER` when no config is set).
     /// Errors `NotFound` for an unknown resource.
     pub fn lease_price(env: Env, resource_id: String, tier: LeaseTier) -> Result<i128, Error> {
         Self::validate_resource_id(&resource_id)?;
         let resource = Self::load(&env, &resource_id)?;
-        Self::tier_price(resource.price, tier)
+        Self::tier_price(&env, resource.price, tier)
     }
 
     /// Read-only quote for a lease: returns both price (in USDC stroops) and
@@ -7483,7 +7505,7 @@ impl VaultRegistry {
     ) -> Result<LeaseQuote, Error> {
         Self::validate_resource_id(&resource_id)?;
         let resource = Self::load(&env, &resource_id)?;
-        let price = Self::tier_price(resource.price, tier)?;
+        let price = Self::tier_price(&env, resource.price, tier)?;
         let duration_ledgers = Self::tier_ledgers(tier);
 
         Ok(LeaseQuote {
@@ -7492,6 +7514,37 @@ impl VaultRegistry {
             price,
             duration_ledgers,
         })
+    }
+
+    /// Store admin-tunable lease tier price multipliers in instance storage.
+    /// Requires the current admin's authorization and errors `AdminNotSet`
+    /// before any admin has been bootstrapped. Every multiplier must be
+    /// strictly positive (`InvalidPrice`); a rejected call leaves the stored
+    /// config (or the absence of one) unchanged. Until this is called, all
+    /// lease pricing falls back to the compile-time `LEASE_*_MULTIPLIER`
+    /// constants, which is also what [`get_lease_config`] reports.
+    pub fn set_lease_config(env: Env, config: LeaseConfig) -> Result<(), Error> {
+        let admin = Self::require_admin(&env)?;
+        admin.require_auth();
+        Self::require_not_paused(&env)?;
+        if config.hour_multiplier <= 0
+            || config.day_multiplier <= 0
+            || config.week_multiplier <= 0
+        {
+            return Err(Error::InvalidPrice);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKeyExt::LeaseConfig, &config);
+        Self::bump_instance(&env);
+        Ok(())
+    }
+
+    /// The active lease tier price multipliers: the admin-set
+    /// [`LeaseConfig`] when one exists, otherwise the compile-time
+    /// `LEASE_*_MULTIPLIER` defaults (1 / 5 / 20). Never errors.
+    pub fn get_lease_config(env: Env) -> LeaseConfig {
+        Self::load_lease_config(&env)
     }
 
     /// Record a lease bought by `holder` in `Pending` state, awaiting a
@@ -7588,7 +7641,7 @@ impl VaultRegistry {
         if resource.state != ResourceState::Listed {
             return Err(Error::ResourceNotMutable);
         }
-        if amount != Self::tier_price(resource.price, tier)? {
+        if amount != Self::tier_price(&env, resource.price, tier)? {
             return Err(Error::PaymentAmountMismatch);
         }
 
@@ -7906,7 +7959,7 @@ impl VaultRegistry {
             return Err(Error::InvalidPaymentTransition);
         }
 
-        let renewal_price = Self::tier_price(resource.price, tier)?;
+        let renewal_price = Self::tier_price(&env, resource.price, tier)?;
         if amount != renewal_price {
             return Err(Error::PaymentAmountMismatch);
         }
@@ -7962,7 +8015,7 @@ impl VaultRegistry {
         let renewable = is_active && resource_listed;
 
         // Calculate renewal price and duration
-        let renewal_price = Self::tier_price(resource.price, lease.tier)?;
+        let renewal_price = Self::tier_price(&env, resource.price, lease.tier)?;
         let renewal_duration = Self::tier_ledgers(lease.tier);
         let new_expiry_after_renewal = lease.expiry_ledger.saturating_add(renewal_duration);
 
@@ -9605,13 +9658,30 @@ impl VaultRegistry {
         }
     }
 
-    fn tier_price(price: i128, tier: LeaseTier) -> Result<i128, Error> {
+    /// The multiplier for `tier`: the admin-configured [`LeaseConfig`]
+    /// value when one has been set, otherwise the compile-time
+    /// `LEASE_*_MULTIPLIER` constant for that tier.
+    fn tier_price(env: &Env, price: i128, tier: LeaseTier) -> Result<i128, Error> {
+        let config = Self::load_lease_config(env);
         let multiplier = match tier {
-            LeaseTier::Hour => LEASE_HOUR_MULTIPLIER,
-            LeaseTier::Day => LEASE_DAY_MULTIPLIER,
-            LeaseTier::Week => LEASE_WEEK_MULTIPLIER,
+            LeaseTier::Hour => config.hour_multiplier,
+            LeaseTier::Day => config.day_multiplier,
+            LeaseTier::Week => config.week_multiplier,
         };
         price.checked_mul(multiplier).ok_or(Error::PriceExceedsMax)
+    }
+
+    /// The stored lease config, or the compile-time defaults when the admin
+    /// has never called `set_lease_config`.
+    fn load_lease_config(env: &Env) -> LeaseConfig {
+        env.storage()
+            .instance()
+            .get(&DataKeyExt::LeaseConfig)
+            .unwrap_or(LeaseConfig {
+                hour_multiplier: LEASE_HOUR_MULTIPLIER,
+                day_multiplier: LEASE_DAY_MULTIPLIER,
+                week_multiplier: LEASE_WEEK_MULTIPLIER,
+            })
     }
 
     /// `base` plus the duration of `tier`, or `InvalidPaymentTransition` when that
@@ -9661,7 +9731,7 @@ impl VaultRegistry {
         if resource.state != ResourceState::Listed {
             return Err(Error::ResourceNotMutable);
         }
-        if amount != Self::tier_price(resource.price, tier)? {
+        if amount != Self::tier_price(env, resource.price, tier)? {
             return Err(Error::PaymentAmountMismatch);
         }
 

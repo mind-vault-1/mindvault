@@ -142,3 +142,75 @@ fn list_leases_by_resource_pages_past_expired_and_revoked_leases() {
         0
     );
 }
+
+#[test]
+fn lease_config_falls_back_to_constants_until_an_admin_sets_one() {
+    let (env, creator, _admin, client) = setup_with_admin();
+    let id = register_priced(&env, &creator, &client, "lscfg", 100i128);
+
+    // No config stored: the compile-time multipliers apply.
+    let defaults = client.get_lease_config();
+    assert_eq!(defaults.hour_multiplier, LEASE_HOUR_MULTIPLIER);
+    assert_eq!(defaults.day_multiplier, LEASE_DAY_MULTIPLIER);
+    assert_eq!(defaults.week_multiplier, LEASE_WEEK_MULTIPLIER);
+    assert_eq!(client.lease_price(&id, &LeaseTier::Hour), 100i128);
+    assert_eq!(client.lease_price(&id, &LeaseTier::Day), 500i128);
+    assert_eq!(client.lease_price(&id, &LeaseTier::Week), 2_000i128);
+
+    // An admin tunes the multipliers and every price read follows.
+    let tuned = LeaseConfig {
+        hour_multiplier: 2,
+        day_multiplier: 10,
+        week_multiplier: 40,
+    };
+    client.set_lease_config(&tuned);
+    assert_eq!(client.get_lease_config(), tuned);
+    assert_eq!(client.lease_price(&id, &LeaseTier::Hour), 200i128);
+    assert_eq!(client.lease_price(&id, &LeaseTier::Day), 1_000i128);
+    assert_eq!(client.lease_quote(&id, &LeaseTier::Week).price, 4_000i128);
+
+    // A non-positive multiplier is rejected and the stored config survives.
+    let invalid = LeaseConfig {
+        hour_multiplier: 0,
+        day_multiplier: 10,
+        week_multiplier: 40,
+    };
+    assert_eq!(
+        client.try_set_lease_config(&invalid),
+        Err(Ok(Error::InvalidPrice))
+    );
+    assert_eq!(client.get_lease_config(), tuned);
+
+    // Lease purchases validate their amount against the configured price.
+    let holder = Address::generate(&env);
+    assert_eq!(
+        client.try_buy_lease(
+            &holder,
+            &id,
+            &LeaseTier::Day,
+            &(LEASE_DAY_MULTIPLIER * 100),
+            &String::from_str(&env, "cfgtx")
+        ),
+        Err(Ok(Error::PaymentAmountMismatch))
+    );
+}
+
+#[test]
+fn set_lease_config_requires_a_bootstrapped_admin() {
+    let (_env, _creator, client) = setup();
+    let config = LeaseConfig {
+        hour_multiplier: 2,
+        day_multiplier: 10,
+        week_multiplier: 40,
+    };
+    assert_eq!(
+        client.try_set_lease_config(&config),
+        Err(Ok(Error::AdminNotSet))
+    );
+
+    // Reads still fall back to the compile-time constants.
+    let defaults = client.get_lease_config();
+    assert_eq!(defaults.hour_multiplier, LEASE_HOUR_MULTIPLIER);
+    assert_eq!(defaults.day_multiplier, LEASE_DAY_MULTIPLIER);
+    assert_eq!(defaults.week_multiplier, LEASE_WEEK_MULTIPLIER);
+}

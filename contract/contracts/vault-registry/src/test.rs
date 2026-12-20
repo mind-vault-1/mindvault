@@ -10596,7 +10596,7 @@ fn storage_key_variant_ext(env: &Env, key: &DataKeyExt) -> Symbol {
 /// Every `DataKeyExt` variant, with the name and arity it must keep across
 /// upgrades. Adding a variant means adding a row here — the exhaustive match in
 /// `storage_key_migration_covers_every_ext_variant` will not compile until you do.
-fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32); 23] {
+fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32); 24] {
     let id = String::from_str(env, "migkey");
     let who = Address::generate(env);
     [
@@ -10667,6 +10667,7 @@ fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32);
             "ResourceLeaseIndex",
             2,
         ),
+        (DataKeyExt::LeaseConfig, "LeaseConfig", 1),
     ]
 }
 
@@ -10795,7 +10796,7 @@ fn storage_key_migration_covers_every_ext_variant() {
     let contract = storage_key_wire_contract_ext(&env);
     assert_eq!(
         contract.len(),
-        23,
+        24,
         "storage_key_wire_contract_ext must list every DataKeyExt variant"
     );
 
@@ -10824,6 +10825,7 @@ fn storage_key_migration_covers_every_ext_variant() {
             DataKeyExt::TombstoneCount => "TombstoneCount",
             DataKeyExt::Tombstone(_) => "Tombstone",
             DataKeyExt::ResourceLeaseIndex(_) => "ResourceLeaseIndex",
+            DataKeyExt::LeaseConfig => "LeaseConfig",
         };
         assert_eq!(
             matched, *name,
