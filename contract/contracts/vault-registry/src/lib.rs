@@ -1175,10 +1175,14 @@ pub struct VerifierStatusEntry {
     pub new_status: VerificationStatus,
     /// Attestation hash supplied with this status change, if any.
     pub attestation_hash: Option<String>,
-    /// Optional revocation reason hash. When an attestation is revoked
-    /// (cleared), this field may contain a bounded hash pointing to an
-    /// off-chain immutable document explaining the revocation. This enables
-    /// auditable revocation without erasing history.
+    /// Reserved for a future revocation-reason hash. When an attestation is
+    /// revoked (cleared), this field is intended to carry a bounded hash
+    /// pointing to an off-chain immutable document explaining the revocation,
+    /// enabling auditable revocation without erasing history.
+    ///
+    /// Currently always `None`: `set_verification_status` does not accept a
+    /// revocation reason, so no value is recorded. Clients must not assume a
+    /// non-`None` value until a future contract version populates it.
     pub revocation_reason_hash: Option<String>,
     /// Ledger sequence at which this change was recorded.
     pub ledger: u32,

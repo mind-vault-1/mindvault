@@ -6767,6 +6767,42 @@ fn verification_status_preserves_explicit_attestation_hash_algorithm() {
     assert_eq!(client.get_attestation_hash(&id), Some(hash_val));
 }
 
+#[test]
+fn verification_status_history_records_no_revocation_reason() {
+    let (env, creator, _admin, client) = setup_with_admin();
+    let id = register_default(&env, &creator, &client, "vresreason");
+    let verifier = Address::generate(&env);
+    client.add_verifier(&verifier);
+
+    client.set_verification_status(
+        &id,
+        &verifier,
+        &VerificationStatus::Verified,
+        &Some(String::from_str(&env, "hash-one")),
+    );
+    client.set_verification_status(&id, &verifier, &VerificationStatus::Rejected, &None);
+
+    let page = client.get_verifier_status_history(&verifier, &0, &20);
+    assert_eq!(page.items.len(), 2);
+
+    let first = page.items.get(0).unwrap();
+    assert_eq!(first.resource_id, id);
+    assert_eq!(first.old_status, VerificationStatus::Pending);
+    assert_eq!(first.new_status, VerificationStatus::Verified);
+    assert_eq!(
+        first.attestation_hash,
+        Some(String::from_str(&env, "sha256:hash-one"))
+    );
+    assert_eq!(first.revocation_reason_hash, None);
+
+    let second = page.items.get(1).unwrap();
+    assert_eq!(second.old_status, VerificationStatus::Verified);
+    assert_eq!(second.new_status, VerificationStatus::Rejected);
+    assert_eq!(second.attestation_hash, None);
+    // Current contract behavior: revocation reason is not captured.
+    assert_eq!(second.revocation_reason_hash, None);
+}
+
 // ─── Metadata freeze (#438) ────────────────────────────────────────────────
 
 /// `METHOD_SCHEMA` in lib.rs is the single source of truth for the contract's
