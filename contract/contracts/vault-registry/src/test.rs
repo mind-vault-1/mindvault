@@ -1761,6 +1761,19 @@ fn set_price_preserves_other_fields() {
     assert!(resource.listed);
 }
 
+/// `get_price` reads only the price field and errors `NotFound` for an
+/// unregistered id (#1349).
+#[test]
+fn get_price_returns_price_and_errors_when_missing() {
+    let (env, creator, client) = setup();
+    let id = register_priced(&env, &creator, &client, "priceread", 4_200);
+
+    assert_eq!(client.get_price(&id), 4_200i128);
+
+    let missing = String::from_str(&env, "pricemiss");
+    assert_eq!(client.try_get_price(&missing), Err(Ok(Error::NotFound)));
+}
+
 #[test]
 fn transfer_ownership_keeps_count_and_order() {
     let (env, creator, client) = setup();

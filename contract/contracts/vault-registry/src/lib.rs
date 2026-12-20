@@ -4481,6 +4481,15 @@ impl VaultRegistry {
         Ok(Self::listing_revision(&env, &id))
     }
 
+    /// Listed price of a resource in USDC base units, without loading any
+    /// other field. Errors `NotFound` when no resource is registered under
+    /// `id`.
+    pub fn get_price(env: Env, id: String) -> Result<i128, Error> {
+        Self::validate_resource_id(&id)?;
+        let resource = Self::load(&env, &id)?;
+        Ok(resource.price)
+    }
+
     /// Total number of resources successfully registered (monotonic; not decremented on transfer).
     pub fn count(env: Env) -> u32 {
         env.storage().instance().get(&DataKey::Count).unwrap_or(0)
