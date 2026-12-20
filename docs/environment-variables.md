@@ -131,6 +131,34 @@ MINDVAULT_PREVIEW_FIELD_MAX_CHARS=2000
 
 ---
 
+## Web App
+
+The `web/` app is built with Vite. Variables must be prefixed with `VITE_` to
+be exposed to client code, and they are read with `import.meta.env` at build
+time. Changing a value therefore requires a rebuild or a restart of the dev
+server. Copy `web/.env.example` to `web/.env` and fill in the values for local
+work.
+
+| Variable               | Required | Default   | Description                                                                                                                                                     |
+| ---------------------- | -------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VITE_API_URL`         | no       | `""`      | Base URL of the MindVault server, used for all API requests and receipt links. An empty value uses the same origin as the web app. Set to your server URL.      |
+| `VITE_API_KEY`         | no       | `""`      | Publisher API key sent with publisher requests from the web app. Leave empty unless you need the UI to act as a publisher in local development.                 |
+| `VITE_STELLAR_NETWORK` | no       | `testnet` | Stellar network the web app targets. Accepts `testnet`, `mainnet`, `public`, or `pubnet`. Controls the wallet network check, explorer links, and x402 payments. |
+| `VITE_SENTRY_DSN`      | no       | unset     | Sentry DSN for browser error reporting. Leave unset to disable Sentry. When set, Sentry runs with `import.meta.env.MODE` as its environment.                    |
+
+Vite also provides built-in `import.meta.env.MODE` and `import.meta.env.PROD`
+values; do not set them as environment variables.
+
+Example:
+
+```
+VITE_API_URL=http://localhost:4021
+VITE_STELLAR_NETWORK=testnet
+# VITE_SENTRY_DSN=https://your-dsn@sentry.io/project-id
+```
+
+---
+
 ## Diagnosing Missing Variables
 
 If the server exits immediately on startup, the Zod validation error will list every missing or invalid variable:
