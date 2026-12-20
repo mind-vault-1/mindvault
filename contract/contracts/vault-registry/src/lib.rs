@@ -7527,9 +7527,7 @@ impl VaultRegistry {
         let admin = Self::require_admin(&env)?;
         admin.require_auth();
         Self::require_not_paused(&env)?;
-        if config.hour_multiplier <= 0
-            || config.day_multiplier <= 0
-            || config.week_multiplier <= 0
+        if config.hour_multiplier <= 0 || config.day_multiplier <= 0 || config.week_multiplier <= 0
         {
             return Err(Error::InvalidPrice);
         }
@@ -7869,12 +7867,7 @@ impl VaultRegistry {
     /// - Pending, revoked, and expired leases are skipped with the same
     ///   predicate used by `lease_is_active`; callers that need an explicit
     ///   end-of-list marker should use `list_holder_leases` instead.
-    pub fn list_leases_by_holder(
-        env: Env,
-        holder: Address,
-        cursor: u32,
-        limit: u32,
-    ) -> Vec<Lease> {
+    pub fn list_leases_by_holder(env: Env, holder: Address, cursor: u32, limit: u32) -> Vec<Lease> {
         Self::list_holder_leases(env, holder, Some(cursor), limit).items
     }
 
@@ -9800,7 +9793,9 @@ impl VaultRegistry {
         }
         if !seen_holder {
             holders.push_back(lease.holder.clone());
-            env.storage().persistent().set(&resource_index_key, &holders);
+            env.storage()
+                .persistent()
+                .set(&resource_index_key, &holders);
             Self::bump_persistent(env, &resource_index_key);
         }
 

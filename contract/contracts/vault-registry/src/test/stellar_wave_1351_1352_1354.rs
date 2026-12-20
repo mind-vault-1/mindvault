@@ -138,7 +138,9 @@ fn list_leases_by_resource_pages_past_expired_and_revoked_leases() {
     // An unknown resource has an empty index rather than an error.
     let missing = String::from_str(&env, "nosuchres");
     assert_eq!(
-        client.list_leases_by_resource(&missing, &0u32, &20u32).len(),
+        client
+            .list_leases_by_resource(&missing, &0u32, &20u32)
+            .len(),
         0
     );
 }
