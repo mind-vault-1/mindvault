@@ -1537,6 +1537,10 @@ pub enum DataKeyExt {
     TombstoneCount,
     /// Tombstone history entry at a 0-based position.
     Tombstone(u32),
+    /// Number of settled payments recorded against a resource, keyed by
+    /// resource id. Incremented once per successful `settle_payment` and
+    /// never decremented by refunds — it measures gross settled sales.
+    ResourceSalesCount(String),
 }
 
 /// Payload of every role grant/revoke event (`addverif`/`rmverif`,
@@ -6356,6 +6360,16 @@ impl VaultRegistry {
             Self::bump_persistent(&env, &earnings_key);
         }
 
+        // Gross settled-sales counter for the resource. Incremented once
+        // here and never decremented by refunds: it answers "how many times
+        // has this been bought", not "how much has been kept" (#1350).
+        let sales_key = DataKeyExt::ResourceSalesCount(receipt.resource_id.clone());
+        let sales: u32 = env.storage().persistent().get(&sales_key).unwrap_or(0);
+        env.storage()
+            .persistent()
+            .set(&sales_key, &(sales.saturating_add(1)));
+        Self::bump_persistent(&env, &sales_key);
+
         let deadline = env
             .ledger()
             .sequence()
@@ -6523,6 +6537,20 @@ impl VaultRegistry {
             return true;
         }
         false
+    }
+
+    /// Number of times a payment for `id` has been settled. Incremented
+    /// only by `settle_payment`; refunds never decrement it — the counter
+    /// tracks gross settled sales, not net retained sales. Unknown or
+    /// malformed ids read as `0`.
+    pub fn resource_sales_count(env: Env, id: String) -> u32 {
+        if Self::validate_resource_id(&id).is_err() {
+            return 0;
+        }
+        env.storage()
+            .persistent()
+            .get(&DataKeyExt::ResourceSalesCount(id))
+            .unwrap_or(0)
     }
 
     /// Record a completed creator-initiated refund for a settled payment.

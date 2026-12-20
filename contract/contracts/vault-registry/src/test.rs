@@ -8626,6 +8626,80 @@ fn has_purchased_false_after_full_refund() {
     assert!(!client.has_purchased(&buyer, &id));
 }
 
+// ── resource_sales_count (#1350) ─────────────────────────────────────────────
+
+/// The counter starts at `0`, ignores escrowed receipts, and increments
+/// once per settlement. Unknown ids read as `0`.
+#[test]
+fn resource_sales_count_increments_on_settlement() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "salescnt1");
+    assert_eq!(client.resource_sales_count(&id), 0);
+    assert_eq!(
+        client.resource_sales_count(&String::from_str(&env, "salesnone")),
+        0
+    );
+
+    let first = String::from_str(&env, "salesrc01");
+    let second = String::from_str(&env, "salesrc02");
+    let payer = Address::generate(&env);
+
+    client.record_payment(
+        &settler,
+        &first,
+        &id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salestx01"),
+    );
+    assert_eq!(client.resource_sales_count(&id), 0);
+
+    client.settle_payment(&settler, &first);
+    assert_eq!(client.resource_sales_count(&id), 1);
+
+    client.record_payment(
+        &settler,
+        &second,
+        &id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salestx02"),
+    );
+    client.settle_payment(&settler, &second);
+    assert_eq!(client.resource_sales_count(&id), 2);
+}
+
+/// Refunds never decrement the counter: it measures gross settled sales.
+#[test]
+fn resource_sales_count_not_decremented_by_refund() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "salesref1");
+    let payer = Address::generate(&env);
+    let receipt_id = String::from_str(&env, "salesrr01");
+
+    client.record_payment(
+        &settler,
+        &receipt_id,
+        &id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salesrx01"),
+    );
+    client.settle_payment(&settler, &receipt_id);
+    assert_eq!(client.resource_sales_count(&id), 1);
+
+    client.record_creator_refund(
+        &creator,
+        &String::from_str(&env, "salesru01"),
+        &receipt_id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salesrx02"),
+    );
+
+    assert_eq!(client.resource_sales_count(&id), 1);
+}
+
 #[test]
 fn record_payment_duplicate_receipt_id_fails() {
     let (env, creator, _admin, settler, client) = setup_with_settler();
