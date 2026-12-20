@@ -104,5 +104,22 @@ You're all set!
 
 ## Troubleshooting
 
+- **`wasm32` target or contract build errors**: Check the target used by the
+  command you are running. `pnpm contract:build` invokes `stellar contract
+  build`, which uses `wasm32v1-none`; install it with
+  `rustup target add wasm32v1-none`. The contract CI workflow instead runs
+  Cargo with `wasm32-unknown-unknown`; if reproducing that command locally, use
+  `rustup target add wasm32-unknown-unknown`.
+- **Rust toolchain/version errors**: This repository does not include a
+  `rust-toolchain.toml` pin. Contract CI follows the stable Rust channel, so
+  check the active compiler with `rustc --version` and update it with
+  `rustup update stable`. To use stable only in this checkout, run
+  `rustup override set stable` from the repository root; remove that override
+  later with `rustup override unset`.
+- **Stellar CLI errors or version mismatch**: Check the installed version with
+  `stellar --version`. The repository does not pin a Stellar CLI release;
+  install or update the CLI using the
+  [official Stellar setup instructions](https://developers.stellar.org/docs/build/smart-contracts/getting-started/setup). Then retry
+  `pnpm contract:build`.
 - **Wallet Connection Issues**: See [Wallet Connection Troubleshooting](wallet-connection-troubleshooting.md).
 - **x402 Payment/Sign Failures**: See [x402 Payment Troubleshooting](x402-payment-troubleshooting.md).

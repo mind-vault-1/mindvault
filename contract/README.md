@@ -13,20 +13,28 @@ through x402 and the USDC Stellar Asset Contract (see the root README). The
 registry complements that: the server settles payment via x402, and records /
 reads the canonical resource entry here.
 
-### Methods
+### Public contract functions
 
-| Function | Auth | Args | Returns | Description |
-|----------|------|------|---------|-------------|
-| `register(creator, id, price, metadata)` | `creator` | `creator: Address` — the resource owner; `id: String` — unique cuid2; `price: i128` — USDC stroops (> 0); `metadata: String` — pointer (max 512 bytes) | `Result<(), Error>` | Register a new resource. Resources are listed by default. |
-| `set_price(id, new_price)` | `creator` | `id: String` — resource cuid2; `new_price: i128` — USDC stroops (> 0) | `Result<(), Error>` | Update the resource price. |
-| `update_metadata(id, metadata)` | `creator` | `id: String` — resource cuid2; `metadata: String` — new pointer (max 512 bytes) | `Result<(), Error>` | Update the metadata pointer. |
-| `transfer_ownership(id, new_creator)` | `creator` | `id: String` — resource cuid2; `new_creator: Address` — new owner | `Result<(), Error>` | Transfer resource ownership to a new address. |
-| `set_listed(id, listed)` | `creator` | `id: String` — resource cuid2; `listed: bool` — listing state | `Result<(), Error>` | Set the listing state (true = listed, false = delisted). |
-| `delist(id)` | `creator` | `id: String` — resource cuid2 | `Result<(), Error>` | Convenience; equivalent to `set_listed(id, false)`. |
-| `list(start, limit)` | — | `start: u32` — 0‑based index; `limit: u32` — page size (capped at 20) | `Vec<Resource>` | Paginated resource list in insertion order. |
-| `get(id)` | — | `id: String` — resource cuid2 | `Result<Resource, Error>` | Read a single resource. Errors `NotFound` if absent. |
-| `exists(id)` | — | `id: String` — resource cuid2 | `bool` | Whether a resource is registered. |
-| `count()` | — | — | `u32` | Total resources successfully registered (monotonic). |
+The current `vault-registry` contract exposes 12 public functions. Its API is
+limited to catalog records and their administration; the repository does not
+currently expose contract functions for payment settlement, leases, or
+moderation. Payments use x402 off-chain, and leases remain a proposed design
+([ADR](../docs/adr-time-limited-access-leases.md)).
+
+| Group | Function | Auth | Arguments | Returns | Description |
+|-------|----------|------|-----------|---------|-------------|
+| Catalog | `register(creator, id, price, metadata, tags)` | `creator` | `creator: Address` — owner; `id: String` — unique resource ID; `price: i128` — positive USDC stroops; `metadata: String` — pointer, max 512 bytes; `tags: Vec<String>` — up to 8 labels | `Result<(), Error>` | Register a listed resource. |
+| Catalog | `list(start, limit)` | — | `start: u32` — zero-based index; `limit: u32` — page size, capped at 20 | `Vec<Resource>` | Return a page of resources in insertion order. |
+| Catalog | `get(id)` | — | `id: String` — resource ID | `Result<Resource, Error>` | Fetch a resource; errors with `NotFound` if absent. |
+| Catalog | `exists(id)` | — | `id: String` — resource ID | `bool` | Check whether a resource is registered. |
+| Catalog | `count()` | — | — | `u32` | Return the total number of successful registrations. |
+| Catalog | `get_owner(id)` | — | `id: String` — resource ID | `Result<Address, Error>` | Fetch the current owner; errors with `NotFound` if absent. |
+| Administration | `set_price(id, new_price)` | Current creator | `id: String` — resource ID; `new_price: i128` — positive USDC stroops | `Result<(), Error>` | Change a resource's price. |
+| Administration | `update_metadata(id, metadata)` | Current creator | `id: String` — resource ID; `metadata: String` — pointer, max 512 bytes | `Result<(), Error>` | Change the resource metadata pointer. |
+| Administration | `set_tags(id, tags)` | Current creator | `id: String` — resource ID; `tags: Vec<String>` — up to 8 labels | `Result<(), Error>` | Replace discovery tags without changing metadata. |
+| Administration | `transfer_ownership(id, new_creator)` | Current creator | `id: String` — resource ID; `new_creator: Address` — new owner | `Result<(), Error>` | Transfer ownership to another address. |
+| Administration | `set_listed(id, listed)` | Current creator | `id: String` — resource ID; `listed: bool` — listing state | `Result<(), Error>` | List or delist a resource. |
+| Administration | `delist(id)` | Current creator | `id: String` — resource ID | `Result<(), Error>` | Convenience method equivalent to `set_listed(id, false)`. |
 
 ### Error codes
 
@@ -36,6 +44,7 @@ reads the canonical resource entry here.
 | `2` | `NotFound` | No resource matches the given `id`. |
 | `3` | `InvalidPrice` | Price is `<= 0`. |
 | `4` | `MetadataTooLong` | Metadata pointer exceeds `MAX_METADATA_POINTER_LEN` (512 bytes). |
+| `5` | `InvalidTag` | More than 8 tags, or a tag is empty or longer than 32 bytes. |
 
 ### Events
 
@@ -47,6 +56,7 @@ kind, the second carries the affected resource id.
 | `register` | `creator: Address` | `register()` succeeds |
 | `setprice` | `new_price: i128` | `set_price()` succeeds |
 | `updmeta` | `()` | `update_metadata()` succeeds |
+| `settags` | `tags: Vec<String>` | `set_tags()` succeeds |
 | `transfer` | `new_creator: Address` | `transfer_ownership()` succeeds |
 | `setlisted` | `listed: bool` | `set_listed()` (and `delist()`) succeeds |
 
@@ -64,6 +74,7 @@ pub struct Resource {
     pub price: i128,      // price in USDC stroops (7 decimals)
     pub metadata: String, // pointer (IPFS URI, content hash, or JSON anchor), max 512 bytes
     pub listed: bool,     // whether the resource is available for discovery/purchase
+    pub tags: Vec<String>, // discovery labels (up to 8, max 32 bytes each)
 }
 ```
 
@@ -73,11 +84,14 @@ pub struct Resource {
 |----------|-------|-------------|
 | `MAX_METADATA_POINTER_LEN` | `512` | Maximum length of the metadata pointer in bytes. |
 
-### Breaking change: tags on `register` (v2)
+### Tags on `register` (v2)
 
 `register` now requires a fifth argument `tags: Vec<String>`. Existing callers must pass
 `[]` (empty tags) until they adopt labels. The `Resource` struct gains a `tags` field;
 `set_tags` updates tags without touching `metadata`.
+
+Tags are limited to 8 values, each 1–32 bytes long; invalid tags return
+`InvalidTag`.
 
 **Migration:** redeploy the contract, regenerate TypeScript bindings
 (`CONTRACT_WASM=... pnpm contract:bindings`), and update every `register` call site to
