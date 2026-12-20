@@ -844,6 +844,8 @@ if (page.next_cursor !== null) {
 
 ### Error codes
 
+See the [contract error code reference](../docs/contract-error-codes.md) for the messages from `ERROR_SCHEMA`.
+
 | Code | Error                           | Description                                                                             |
 | ---- | ------------------------------- | --------------------------------------------------------------------------------------- |
 | `1` | `AlreadyRegistered` | A resource with the given `id` or the target verifier already exists, or the holder already has a pending or unexpired active lease on the resource (`buy_lease` / `record_lease`). |
@@ -998,6 +1000,8 @@ well-formed (all lowercase letters/digits, within length) and still be rejected
 for colliding with a reserved word. Client code must handle both errors.
 
 ### Events
+
+See the [contract event reference](../docs/contract-events.md) for ordered topics, payloads, and emission conditions.
 
 Writing an indexer? [`docs/contract-event-indexing.md`](../docs/contract-event-indexing.md)
 covers payload encoding, ordering, checkpointing and gap recovery.
