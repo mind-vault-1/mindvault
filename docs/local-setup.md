@@ -34,7 +34,7 @@ MindVault requires several environment variables to run.
    - **`SUPABASE_URL`** & **`SUPABASE_SERVICE_KEY`**: From your Supabase project dashboard.
    - **`OPENROUTER_API_KEY`**: Your OpenRouter API key for the AI verification agent.
 
-For a full explanation of all variables, refer to the [Server Environment Variables Guide](server-env.md). **Never commit `server/.env`** — it holds secret keys.
+For a full explanation of all variables, refer to the [Environment Variables Guide](environment-variables.md). **Never commit `server/.env`** — it holds secret keys.
 
 ## 4. Database Setup
 
