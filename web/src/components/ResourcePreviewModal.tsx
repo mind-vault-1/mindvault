@@ -3,6 +3,7 @@ import { fetchResourceMeta } from "../api/resources.js";
 import { useAsync } from "../hooks/useAsync.js";
 import { ErrorBanner } from "./ErrorBanner.js";
 import { ExplorerLink } from "./ExplorerLink.js";
+import { useBodyScrollLock } from "../hooks/useBodyScrollLock.js";
 
 interface ResourcePreviewModalProps {
   resourceId: string;
@@ -97,6 +98,7 @@ export function ResourcePreviewModal({
   onCopyUrl,
   onBuy,
 }: ResourcePreviewModalProps) {
+  useBodyScrollLock();
   // Fetch is initiated only when the modal mounts (i.e. when it opens), so
   // content is loaded on-demand, not before the modal is rendered (#310).
   const { status, data, error, retry } = useAsync(

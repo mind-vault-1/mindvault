@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { useEditPrice } from "../hooks/useEditPrice.js";
+import { useBodyScrollLock } from "../hooks/useBodyScrollLock.js";
 
 interface Props {
   resourceId: string;
@@ -21,6 +22,8 @@ const STATUS_LABELS: Record<string, string> = {
 export function EditPriceModal({ resourceId, currentPrice, apiKey, onClose, onConfirmed }: Props) {
   const [price, setPrice] = useState(currentPrice);
   const { status, newPrice, error, networkWarning, editPrice } = useEditPrice(resourceId, apiKey);
+
+  useBodyScrollLock();
 
   const busy = ["preparing", "signing", "submitting"].includes(status);
 

@@ -1,6 +1,7 @@
 /// <reference path="../types/freighter.d.ts" />
 import React, { useState } from "react";
 import { prepareRegisterTx, submitRegisterTx, RegistrationError } from "../api/resources.js";
+import { useBodyScrollLock } from "../hooks/useBodyScrollLock.js";
 
 interface RegisterModalProps {
   resourceId: string;
@@ -12,6 +13,7 @@ interface RegisterModalProps {
 type RegistrationState = "preparing" | "signing" | "submitting" | "success" | "failed";
 
 export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: RegisterModalProps) {
+  useBodyScrollLock();
   const [state, setState] = useState<RegistrationState>("preparing");
   const [error, setError] = useState<string>("");
   const [nextSteps, setNextSteps] = useState<string[]>([]);

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { useTransferOwnership } from "../hooks/useTransferOwnership.js";
+import { useBodyScrollLock } from "../hooks/useBodyScrollLock.js";
 
 interface Props {
   resourceId: string;
@@ -23,6 +24,8 @@ export function TransferOwnershipModal({ resourceId, apiKey, onClose, onConfirme
     resourceId,
     apiKey,
   );
+
+  useBodyScrollLock();
 
   const busy = ["preparing", "signing", "submitting"].includes(status);
 
