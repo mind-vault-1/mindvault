@@ -8,7 +8,7 @@ Creators produce valuable digital work every day, from datasets and research to 
 
 Traditional paywalls rely on accounts, logins, and subscriptions. While this works well for humans, it doesn’t work for AI agents. An agent can’t easily create an account, manage subscriptions, or go through authentication flows. But it can send HTTP requests and sign blockchain payments. That should be all it needs.
 
-## What MindVault Does  
+## What MindVault Does
 
 MindVault gives creators a vault for their digital resources. Each stored resource gets a unique URL with a programmable paywall. When anything — a browser, a script, an AI agent — requests that URL:
 
@@ -57,41 +57,95 @@ All three interact with the same URLs, the same 402 responses, and the same x402
 
 MindVault includes an MCP server that lets any AI system (Claude Code, Codex, or any MCP-enabled client) interact with the vault through natural conversation.
 
-Available tools:
+Available tools (the full registered set; see [docs/mcp-tool-reference.md](docs/mcp-tool-reference.md) for argument contracts):
 
-| Tool                              | Description                                                                | Example                                                         |
-| --------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `mindvault_setup_wallet`          | Create a Stellar wallet using the sponsored account protocol               | `"Create a wallet for me"`                                      |
-| `mindvault_wallet_info`           | Check wallet address and USDC balance                                      | `"What's my wallet balance?"`                                   |
-| `mindvault_wallet_balances`       | List balances for every configured agent wallet plus the platform wallet   | `"Show all wallet balances"`                                    |
-| `mindvault_browse`                | List catalog resources (same filters and sort options as search)           | `"List the cheapest resources first"`                           |
-| `mindvault_search`                | Search catalog by keyword, price, type, status, owner, tags, listed        | `"Find verified links under 1 USDC"`                            |
-| `mindvault_preview`               | Get details and price for a resource                                       | `"Preview resource swcn98besxpp6t1u8e77fqz3"`                   |
-| `mindvault_register`              | Register as a publisher using the agent's wallet                           | `"Register me as Alice, alice@example.com"`                     |
-| `mindvault_publish`               | Publish a resource and pay for verification via x402                       | `"Publish 'My Dataset' for 5 USDC at https://example.com/data"` |
-| `mindvault_publish_status`        | Poll verification and on-chain sync status after publish                   | `"Check publish status for swcn98besxpp6t1u8e77fqz3"`           |
-| `mindvault_buy`                   | Pay USDC and access a resource via x402 (optional wait for settlement)     | `"Buy resource swcn98besxpp6t1u8e77fqz3"`                       |
-| `mindvault_buy_lease`             | Buy an hour, day, or week access lease, paid to the creator in USDC        | `"Lease swcn98besxpp6t1u8e77fqz3 for a day"`                    |
-| `mindvault_lease_status`          | Read the on-chain lease for a resource and holder and whether it is active | `"Is my lease on swcn98besxpp6t1u8e77fqz3 still active?"`       |
-| `mindvault_purchase_history`      | List locally persisted purchase receipts (filter by resource/network)      | `"Show my purchase history for stellar:testnet"`                |
-| `mindvault_export_receipts`       | Export purchase receipts as a schema-versioned JSON or CSV document        | `"Export August's receipts as CSV"`                             |
-| `mindvault_metrics`               | Read opt-in tool metrics, optionally reset, exported as JSON or OTLP       | `"Show metrics"`                                                |
-| `mindvault_server_endpoints`      | Introspect this deployment's HTTP API from its published OpenAPI spec      | `"What endpoints does the server expose?"`                      |
-| `mindvault_register_onchain`      | Retry on-chain registration for a published, verified resource             | `"Register resource swcn98besxpp6t1u8e77fqz3 on-chain"`         |
-| `mindvault_update_metadata`       | Update on-chain metadata pointer for a resource                            | `"Update metadata for swcn98besxpp6t1u8e77fqz3 to ipfs://..."`  |
-| `mindvault_set_price`             | Update on-chain USDC price for a resource                                  | `"Set price for swcn98besxpp6t1u8e77fqz3 to 10 USDC"`           |
-| `mindvault_transfer_ownership`    | Transfer ownership of a registered resource to a new owner address         | `"Transfer swcn98besxpp6t1u8e77fqz3 to GA6H..."`                |
-| `mindvault_set_listed`            | Manage catalog availability by listing/delisting a resource on-chain       | `"Delist resource swcn98besxpp6t1u8e77fqz3"`                    |
-| `mindvault_agent_status`          | Check the verification agent's earnings and activity                       | `"What's the agent's status?"`                                  |
-| `mindvault_registry_info`         | Return the on-chain vault-registry contract details                        | `"Show me registry info"`                                       |
-| `mindvault_registry_lookup`       | Look up a resource directly from the on-chain vault registry by ID         | `"Look up resource swcn98besxpp6t1u8e77fqz3 on-chain"`          |
-| `mindvault_registry_list`         | Page through resources registered on-chain (Soroban `list`)                | `"List on-chain registry resources start 0 limit 20"`           |
-| `mindvault_registry_creator_page` | Page one creator's on-chain resources, filtered by listed/lifecycle state  | `"List my on-chain resources, listed only"`                     |
-| `mindvault_registry_tag_search`   | Find on-chain resources whose tag starts with a prefix                     | `"Find on-chain resources tagged dat*"`                         |
-| `mindvault_tx_status`             | Look up a Stellar transaction status by hash                               | `"Check tx a1b2c3d4..."`                                        |
-| `mindvault_reset`                 | Clear the persisted wallet and publisher API key; needs confirm: true      | `"Reset my agent credentials"`                                  |
-| `mindvault_verify_install`        | Verify the MCP server install and configuration (local checks, no network) | `"Verify my install"`                                           |
-| `mindvault_debug_bundle`          | Export a sanitized debug bundle for bug reports (secrets removed, offline) | `"Export a debug bundle for this ticket"`                       |
+| Tool                                   | Description                                                                | Example                                                         |
+| -------------------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `mindvault_setup_wallet`               | Create a Stellar wallet using the sponsored account protocol               | `"Create a wallet for me"`                                      |
+| `mindvault_wallet_info`                | Check wallet address and USDC balance                                      | `"What's my wallet balance?"`                                   |
+| `mindvault_wallet_balances`            | List balances for every configured agent wallet plus the platform wallet   | `"Show all wallet balances"`                                    |
+| `mindvault_browse`                     | List catalog resources (same filters and sort options as search)           | `"List the cheapest resources first"`                           |
+| `mindvault_search`                     | Search catalog by keyword, price, type, status, owner, tags, listed        | `"Find verified links under 1 USDC"`                            |
+| `mindvault_preview`                    | Get details and price for a resource                                       | `"Preview resource swcn98besxpp6t1u8e77fqz3"`                   |
+| `mindvault_register`                   | Register as a publisher using the agent's wallet                           | `"Register me as Alice, alice@example.com"`                     |
+| `mindvault_publish`                    | Publish a resource and pay for verification via x402                       | `"Publish 'My Dataset' for 5 USDC at https://example.com/data"` |
+| `mindvault_publish_status`             | Poll verification and on-chain sync status after publish                   | `"Check publish status for swcn98besxpp6t1u8e77fqz3"`           |
+| `mindvault_buy`                        | Pay USDC and access a resource via x402 (optional wait for settlement)     | `"Buy resource swcn98besxpp6t1u8e77fqz3"`                       |
+| `mindvault_buy_lease`                  | Buy an hour, day, or week access lease, paid to the creator in USDC        | `"Lease swcn98besxpp6t1u8e77fqz3 for a day"`                    |
+| `mindvault_lease_status`               | Read the on-chain lease for a resource and holder and whether it is active | `"Is my lease on swcn98besxpp6t1u8e77fqz3 still active?"`       |
+| `mindvault_purchase_history`           | List locally persisted purchase receipts (filter by resource/network)      | `"Show my purchase history for stellar:testnet"`                |
+| `mindvault_export_receipts`            | Export purchase receipts as a schema-versioned JSON or CSV document        | `"Export August's receipts as CSV"`                             |
+| `mindvault_metrics`                    | Read opt-in tool metrics, optionally reset, exported as JSON or OTLP       | `"Show metrics"`                                                |
+| `mindvault_server_endpoints`           | Introspect this deployment's HTTP API from its published OpenAPI spec      | `"What endpoints does the server expose?"`                      |
+| `mindvault_register_onchain`           | Retry on-chain registration for a published, verified resource             | `"Register resource swcn98besxpp6t1u8e77fqz3 on-chain"`         |
+| `mindvault_update_metadata`            | Update on-chain metadata pointer for a resource                            | `"Update metadata for swcn98besxpp6t1u8e77fqz3 to ipfs://..."`  |
+| `mindvault_set_price`                  | Update on-chain USDC price for a resource                                  | `"Set price for swcn98besxpp6t1u8e77fqz3 to 10 USDC"`           |
+| `mindvault_transfer_ownership`         | Transfer ownership of a registered resource to a new owner address         | `"Transfer swcn98besxpp6t1u8e77fqz3 to GA6H..."`                |
+| `mindvault_set_listed`                 | Manage catalog availability by listing/delisting a resource on-chain       | `"Delist resource swcn98besxpp6t1u8e77fqz3"`                    |
+| `mindvault_agent_status`               | Check the verification agent's earnings and activity                       | `"What's the agent's status?"`                                  |
+| `mindvault_registry_info`              | Return the on-chain vault-registry contract details                        | `"Show me registry info"`                                       |
+| `mindvault_registry_lookup`            | Look up a resource directly from the on-chain vault registry by ID         | `"Look up resource swcn98besxpp6t1u8e77fqz3 on-chain"`          |
+| `mindvault_registry_list`              | Page through resources registered on-chain (Soroban `list`)                | `"List on-chain registry resources start 0 limit 20"`           |
+| `mindvault_registry_creator_page`      | Page one creator's on-chain resources, filtered by listed/lifecycle state  | `"List my on-chain resources, listed only"`                     |
+| `mindvault_registry_tag_search`        | Find on-chain resources whose tag starts with a prefix                     | `"Find on-chain resources tagged dat*"`                         |
+| `mindvault_tx_status`                  | Look up a Stellar transaction status by hash                               | `"Check tx a1b2c3d4..."`                                        |
+| `mindvault_reset`                      | Clear the persisted wallet and publisher API key; needs confirm: true      | `"Reset my agent credentials"`                                  |
+| `mindvault_verify_install`             | Verify the MCP server install and configuration (local checks, no network) | `"Verify my install"`                                           |
+| `mindvault_debug_bundle`               | Export a sanitized debug bundle for bug reports (secrets removed, offline) | `"Export a debug bundle for this ticket"`                       |
+| `mindvault_accept_transfer`            | Accept a pending ownership transfer for a registered resource              | `"Accept the pending transfer for swcn98besxpp6t1u8e77fqz3"`    |
+| `mindvault_backup_state`               | Export encrypted local state to a recovery file                            | `"Back up my agent state"`                                      |
+| `mindvault_batch_catalog_lookup`       | Look up several catalog resources in one call                              | `"Look up these five resource ids"`                             |
+| `mindvault_cache_chain_diff`           | Compare cached catalog records with on-chain registry records              | `"Check my cached catalog against on-chain"`                    |
+| `mindvault_cancel_transfer`            | Cancel a pending ownership transfer                                        | `"Cancel the pending transfer for swcn98besxpp6t1u8e77fqz3"`    |
+| `mindvault_check_bindings`             | Verify registry-client bindings match the deployed contract                | `"Check my contract bindings"`                                  |
+| `mindvault_check_consistency`          | Compare a catalog resource with its on-chain registry record               | `"Check swcn98besxpp6t1u8e77fqz3 for drift"`                    |
+| `mindvault_check_state_permissions`    | Verify the local state file has safe permissions                           | `"Check my state file permissions"`                             |
+| `mindvault_client_config`              | Generate MCP client config for this server                                 | `"Give me a Cursor MCP config"`                                 |
+| `mindvault_compare_state_backup`       | Compare local state with an encrypted backup                               | `"Compare my state with this backup"`                           |
+| `mindvault_contract_event_history`     | Read on-chain registry events for a resource                               | `"Show events for swcn98besxpp6t1u8e77fqz3"`                    |
+| `mindvault_explain_error_code`         | Explain a vault-registry error code and recovery step                      | `"What does contract error 12 mean?"`                           |
+| `mindvault_export_profiles`            | Export non-secret profile setup metadata                                   | `"Export my wallet profiles"`                                   |
+| `mindvault_fee_config`                 | Read on-chain registry fee configuration                                   | `"Show the current fee config"`                                 |
+| `mindvault_freeze`                     | Permanently freeze a resource's on-chain metadata pointer                  | `"Freeze metadata for swcn98besxpp6t1u8e77fqz3"`                |
+| `mindvault_import_profiles`            | Import non-secret profile setup metadata                                   | `"Import these wallet profiles"`                                |
+| `mindvault_import_wallet`              | Import an existing Stellar wallet by secret key                            | `"Import my wallet"`                                            |
+| `mindvault_list_profiles`              | List wallet profiles and the active profile                                | `"List my wallet profiles"`                                     |
+| `mindvault_mainnet_banner`             | Explain mainnet costs and paid-operation confirmation                      | `"Explain mainnet confirmations"`                               |
+| `mindvault_metadata_diff`              | Compare catalog metadata with the on-chain registry record                 | `"Diff metadata for swcn98besxpp6t1u8e77fqz3"`                  |
+| `mindvault_migration_preview`          | Preview a local state-schema migration before applying it                  | `"Preview the state migration"`                                 |
+| `mindvault_network_profile`            | Inspect effective Stellar/x402 network configuration                       | `"Show my network profile"`                                     |
+| `mindvault_onchain_preflight`          | Check contract, network and schema readiness for on-chain tools            | `"Run on-chain preflight"`                                      |
+| `mindvault_pending_transfer`           | Read a resource's open ownership-transfer proposal                         | `"Is there a pending transfer for swcn98besxpp6t1u8e77fqz3?"`   |
+| `mindvault_prepare_ownership_transfer` | Build an unsigned ownership-transfer transaction                           | `"Prepare a transfer to GA6H..."`                               |
+| `mindvault_preview_metadata_hash`      | Preview the content digest anchored in metadata                            | `"Preview the metadata hash for swcn98besxpp6t1u8e77fqz3"`      |
+| `mindvault_prewarm_catalog`            | Warm the offline catalog cache with a full fetch                           | `"Warm my catalog cache"`                                       |
+| `mindvault_publish_batch`              | Publish up to 10 link resources in one batch                               | `"Publish these ten links"`                                     |
+| `mindvault_publish_batch_preview`      | Validate batch-publish items before signing or paying                      | `"Preview this batch publish"`                                  |
+| `mindvault_query_audit_log`            | Query the operator audit log by time, tool and outcome                     | `"Show failed tool calls from yesterday"`                       |
+| `mindvault_recover_catalog_cache`      | Explain how to refresh stale catalog index data                            | `"My catalog looks stale"`                                      |
+| `mindvault_registry_count`             | Read on-chain registry resource counts                                     | `"How many resources are listed?"`                              |
+| `mindvault_registry_health`            | Check health of API, Horizon, RPC, contract and x402                       | `"Check MCP dependency health"`                                 |
+| `mindvault_repair_sponsored_account`   | Repair a half-created sponsored account                                    | `"Repair my sponsored account"`                                 |
+| `mindvault_resource_change_log`        | List recent price and metadata changes for a resource                      | `"Show change log for swcn98besxpp6t1u8e77fqz3"`                |
+| `mindvault_resource_provenance`        | List creator, purchase and ownership history for a resource                | `"Who owned swcn98besxpp6t1u8e77fqz3?"`                         |
+| `mindvault_restore_state`              | Restore local state from an encrypted backup                               | `"Restore my state from this backup"`                           |
+| `mindvault_rotate_publisher_key`       | Rotate the active profile's publisher API key                              | `"Rotate my publisher key"`                                     |
+| `mindvault_royalty`                    | Set or clear a resource-specific royalty recipient                         | `"Set royalty recipient for swcn98besxpp6t1u8e77fqz3"`          |
+| `mindvault_rpc_health`                 | Check Horizon and Soroban RPC endpoints and latency                        | `"Check my RPC endpoints"`                                      |
+| `mindvault_set_tags`                   | Replace the discovery tags on an on-chain resource                         | `"Set tags to data, ai on swcn98besxpp6t1u8e77fqz3"`            |
+| `mindvault_spending_summary`           | Summarize local purchase totals by currency and time range                 | `"How much did I spend this month?"`                            |
+| `mindvault_state_diagnostics`          | Report how the local state file loaded at startup                          | `"Diagnose my state file"`                                      |
+| `mindvault_subscribe_resource`         | Watch a resource for price and status changes                              | `"Watch swcn98besxpp6t1u8e77fqz3"`                              |
+| `mindvault_support_bundle`             | Export a redacted incident support bundle                                  | `"Export a support bundle for ticket 42"`                       |
+| `mindvault_switch_network_profile`     | Switch wallet profile and network, then verify install                     | `"Switch to mainnet profile"`                                   |
+| `mindvault_terms`                      | Get or set on-chain licensing terms hash                                   | `"Set my terms hash"`                                           |
+| `mindvault_upstream_health`            | Check health of all configured upstream services                           | `"Check upstream health"`                                       |
+| `mindvault_use_profile`                | Switch the active wallet profile, creating it if needed                    | `"Use my publisher profile"`                                    |
+| `mindvault_verify_attestation`         | Verify a verifier attestation hash on-chain                                | `"Verify this attestation hash"`                                |
+| `mindvault_verify_deployment`          | Compare deployment config with the expected manifest                       | `"Verify my deployment"`                                        |
+| `mindvault_verify_publisher`           | Check publisher registration and API key availability                      | `"Am I a registered publisher?"`                                |
+| `mindvault_verify_receipt`             | Verify a payment receipt's amount, network and resource                    | `"Verify this payment receipt"`                                 |
+| `mindvault_wallet_allowance`           | Summarize balance, pending spend and payment ceiling                       | `"What can I safely spend?"`                                    |
 
 ### Install
 
