@@ -24,6 +24,7 @@ import {
   getVerificationDetails,
   delistResource,
   getResourceById,
+  invalidateReads,
 } from "../services/resourceService.js";
 import { downloadFile } from "../storage/supabaseStorage.js";
 import { db } from "../db/client.js";
@@ -158,7 +159,8 @@ router.post(
 // than the body, so the response stays a plain array for existing clients:
 //   X-Total-Count, X-Limit, X-Offset, X-Next-Offset (omitted on the last page)
 //
-// Sorting (#163): `sort` accepts newest (default), price_asc, price_desc, title.
+// Sorting (#163, #1381): `sort` accepts newest (default), price_asc, price_desc,
+// title, and popular (by purchase count).
 router.get("/resources", async (req, res) => {
   const parsed = catalogQuerySchema.safeParse(req.query);
   if (!parsed.success) {
@@ -267,6 +269,8 @@ router.get("/resources/:id", dynamicPaywall, async (req, res) => {
       amount: resource.price,
     })
     .returning();
+
+  invalidateReads();
 
   if (resource.resourceType === "link") {
     res.json({

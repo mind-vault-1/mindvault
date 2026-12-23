@@ -472,9 +472,9 @@ export const openApiSpec = {
             required: false,
             schema: {
               type: "string",
-              enum: ["newest", "price_asc", "price_desc", "title"],
+              enum: ["newest", "price_asc", "price_desc", "title", "popular"],
             },
-            description: "Sort order. Defaults to newest first.",
+            description: "Sort order. Defaults to newest first; popular orders by purchase count.",
           },
           {
             name: "limit",

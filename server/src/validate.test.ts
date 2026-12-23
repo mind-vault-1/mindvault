@@ -90,7 +90,7 @@ describe("request schemas", () => {
   });
 
   it("accepts all supported sort values (#163)", () => {
-    for (const sort of ["newest", "price_asc", "price_desc", "title"]) {
+    for (const sort of ["newest", "price_asc", "price_desc", "title", "popular"]) {
       expect(catalogQuerySchema.safeParse({ sort }).success).toBe(true);
     }
     expect(catalogQuerySchema.safeParse({ sort: "popularity" }).success).toBe(false);

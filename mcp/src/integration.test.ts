@@ -237,7 +237,7 @@ describe("MCP integration harness", () => {
 
   it("rejects a sort value the catalog does not support", async () => {
     const result = await harness.callTool("mindvault_browse", { sort: "cheapest" });
-    expect(harnessResultText(result)).toContain("newest, price_asc, price_desc, title");
+    expect(harnessResultText(result)).toContain("newest, price_asc, price_desc, title, popular");
   });
 
   it("exports receipts as a structured document with an advertised schema", async () => {

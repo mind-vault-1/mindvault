@@ -6,7 +6,13 @@
 
 import { normalizeCatalogSearchTerm } from "./catalogSearch.js";
 
-export const CATALOG_SORT_VALUES = ["newest", "price_asc", "price_desc", "title"] as const;
+export const CATALOG_SORT_VALUES = [
+  "newest",
+  "price_asc",
+  "price_desc",
+  "title",
+  "popular",
+] as const;
 export type CatalogSort = (typeof CATALOG_SORT_VALUES)[number];
 
 export const CATALOG_DEFAULT_LIMIT = 20;
@@ -369,8 +375,23 @@ export function applyCatalogSort<T extends Record<string, unknown>>(
         sorted.sort((a, b) => (createdAtOf(b) as number) - (createdAtOf(a) as number));
       }
       break;
+    case "popular":
+      // Only reorder when every row carries a purchase count; a partial sort
+      // would shuffle rows for no reason.
+      if (sorted.every((r) => purchaseCountOf(r) !== null)) {
+        sorted.sort((a, b) => (purchaseCountOf(b) as number) - (purchaseCountOf(a) as number));
+      }
+      break;
   }
   return sorted;
+}
+
+/** Purchase count of a catalog row; rows without one keep their incoming order. */
+function purchaseCountOf(row: Record<string, unknown>): number | null {
+  const raw = row.purchaseCount ?? row.purchase_count;
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) return Number(raw.trim());
+  return null;
 }
 
 /** Shared JSON Schema properties for browse/search tool inputSchema. */
@@ -417,7 +438,7 @@ export const catalogFilterInputProperties = {
     type: "string",
     enum: [...CATALOG_SORT_VALUES],
     description: "Sort order for results. Defaults to newest when omitted.",
-    examples: ["newest", "price_asc", "price_desc", "title"],
+    examples: ["newest", "price_asc", "price_desc", "title", "popular"],
   },
   limit: {
     type: "integer",

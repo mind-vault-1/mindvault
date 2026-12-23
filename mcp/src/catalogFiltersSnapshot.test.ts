@@ -259,8 +259,8 @@ describe("parseCatalogFilters — round-trip snapshots", () => {
     expect(parseCatalogFilters({ resourceType: "file" })).toMatchSnapshot();
   });
 
-  it("sort — all four values accepted and passed through", () => {
-    for (const sort of ["newest", "price_asc", "price_desc", "title"] as const) {
+  it("sort — all five values accepted and passed through", () => {
+    for (const sort of ["newest", "price_asc", "price_desc", "title", "popular"] as const) {
       expect(parseCatalogFilters({ sort })).toMatchSnapshot();
     }
   });
