@@ -5189,6 +5189,8 @@ fn full_workflow_emits_exactly_the_documented_events() {
     record(&env, &client, &mut observed);
     client.set_royalty_opt_out(&r1, &true); // -> "royopt"
     record(&env, &client, &mut observed);
+    client.set_sale_price(&r1, &50i128, &(env.ledger().sequence() + 1_000)); // -> "saleprc"
+    record(&env, &client, &mut observed);
     client.set_metadata_pointers(
         &r1,
         &Vec::from_array(
@@ -10621,7 +10623,7 @@ fn storage_key_variant(env: &Env, key: &DataKey) -> Symbol {
 /// Every `DataKey` variant, with the name and arity it must keep across
 /// upgrades. Adding a variant means adding a row here — the exhaustive match in
 /// `storage_key_migration_covers_every_variant` will not compile until you do.
-fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 48] {
+fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 49] {
     let id = String::from_str(env, "migkey");
     let who = Address::generate(env);
     [
@@ -10645,6 +10647,11 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 48] {
         (
             DataKey::PaymentIndex(id.clone(), who.clone()),
             "PaymentIndex",
+            3,
+        ),
+        (
+            DataKey::PaymentReceiptIds(id.clone(), who.clone()),
+            "PaymentReceiptIds",
             3,
         ),
         (DataKey::PaymentTxHash(id.clone()), "PaymentTxHash", 2),
@@ -10724,7 +10731,7 @@ fn storage_key_variant_ext(env: &Env, key: &DataKeyExt) -> Symbol {
 /// Every `DataKeyExt` variant, with the name and arity it must keep across
 /// upgrades. Adding a variant means adding a row here — the exhaustive match in
 /// `storage_key_migration_covers_every_ext_variant` will not compile until you do.
-fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32); 22] {
+fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32); 23] {
     let id = String::from_str(env, "migkey");
     let who = Address::generate(env);
     [
@@ -10790,6 +10797,7 @@ fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32);
         ),
         (DataKeyExt::TombstoneCount, "TombstoneCount", 1),
         (DataKeyExt::Tombstone(0), "Tombstone", 2),
+        (DataKeyExt::SalePrice(id.clone()), "SalePrice", 2),
     ]
 }
 
@@ -10829,7 +10837,7 @@ fn storage_key_migration_covers_every_variant() {
     let contract = storage_key_wire_contract(&env);
     assert_eq!(
         contract.len(),
-        48,
+        49,
         "storage_key_wire_contract must list every DataKey variant"
     );
 
@@ -10849,6 +10857,7 @@ fn storage_key_migration_covers_every_variant() {
             DataKey::NetworkId => "NetworkId",
             DataKey::PaymentReceipt(_) => "PaymentReceipt",
             DataKey::PaymentIndex(_, _) => "PaymentIndex",
+            DataKey::PaymentReceiptIds(_, _) => "PaymentReceiptIds",
             DataKey::PaymentTxHash(_) => "PaymentTxHash",
             DataKey::PaymentRecipient(_) => "PaymentRecipient",
             DataKey::RefundReceipt(_) => "RefundReceipt",
@@ -10918,7 +10927,7 @@ fn storage_key_migration_covers_every_ext_variant() {
     let contract = storage_key_wire_contract_ext(&env);
     assert_eq!(
         contract.len(),
-        22,
+        23,
         "storage_key_wire_contract_ext must list every DataKeyExt variant"
     );
 
@@ -10946,6 +10955,7 @@ fn storage_key_migration_covers_every_ext_variant() {
             DataKeyExt::MetadataSchemaId(_) => "MetadataSchemaId",
             DataKeyExt::TombstoneCount => "TombstoneCount",
             DataKeyExt::Tombstone(_) => "Tombstone",
+            DataKeyExt::SalePrice(_) => "SalePrice",
         };
         assert_eq!(
             matched, *name,
