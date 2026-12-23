@@ -1,7 +1,7 @@
 # MindVault
 
 MindVault is a payment-protected vault for digital resources built on Stellar. Creators store their work and MindVault wraps it with an HTTP 402 paywall using the [x402 protocol](docs/GLOSSARY.md#x402). Anyone with the resource URL — whether a human in a browser or an AI agent running autonomously — pays USDC on Stellar to access it.
-
+ 
 ## The Problem
 
 Creators produce valuable digital work every day, from datasets and research to code, prompts, and trained models. Yet there’s no simple way to protect and monetize their work for both human and machine consumers.
