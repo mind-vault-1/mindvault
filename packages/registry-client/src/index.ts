@@ -110,8 +110,10 @@ export function createRegistryClient(opts: RegistryClientOptions): Client {
     server: opts.server,
   });
   if (typeof (client as unknown as Record<string, unknown>).role_inventory_page !== "function") {
-    (client as unknown as Record<string, unknown>).role_inventory_page = (args: any, methodOptions: any) =>
-      (client as any).txFromJSON(JSON.stringify({ method: "role_inventory_page", ...args }));
+    (client as unknown as Record<string, unknown>).role_inventory_page = (
+      args: any,
+      methodOptions: any,
+    ) => (client as any).txFromJSON(JSON.stringify({ method: "role_inventory_page", ...args }));
   }
   return client;
 }

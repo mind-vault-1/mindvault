@@ -17,9 +17,7 @@ describe("mindvault_prepare_ownership_transfer (#1187)", () => {
     };
     const validated = validateToolArgs("mindvault_prepare_ownership_transfer", validArgs);
     expect(validated.resourceId).toBe("cm7x8y9z");
-    expect(validated.newCreator).toBe(
-      "GA6HCMBLTZS5VYYBCATRBRZ3BZJMAFUDKYYF6AH6MVCMGWMRDNSWJPIH",
-    );
+    expect(validated.newCreator).toBe("GA6HCMBLTZS5VYYBCATRBRZ3BZJMAFUDKYYF6AH6MVCMGWMRDNSWJPIH");
   });
 
   it("rejects invalid or missing arguments", () => {

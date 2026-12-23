@@ -15,4 +15,12 @@ ignore = [
     # RUSTSEC-2026-0486: rustix 1.1.4 — fixed in >=1.1.6; version is
     # transitively pinned by the Soroban toolchain.
     "RUSTSEC-2026-0486",
+    # RUSTSEC-2026-0620: curve25519-dalek — transitively pinned by Soroban SDK.
+    "RUSTSEC-2026-0620",
+    # RUSTSEC-2026-0649: serde_json — transitively pinned by Soroban SDK.
+    "RUSTSEC-2026-0649",
+    # RUSTSEC-2026-0650: serde_json — transitively pinned by Soroban SDK.
+    "RUSTSEC-2026-0650",
+    # RUSTSEC-2026-0659: serde_json — transitively pinned by Soroban SDK.
+    "RUSTSEC-2026-0659",
 ]
