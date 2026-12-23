@@ -418,6 +418,28 @@ export const openApiSpec = {
         },
       },
     },
+    "/publishers/me/analytics.csv": {
+      get: {
+        tags: ["Publishers"],
+        summary: "Download earnings and stats for own resources as CSV",
+        operationId: "getMyAnalyticsCsv",
+        security: [{ ApiKeyAuth: [] }],
+        responses: {
+          "200": {
+            description: "CSV export of per-resource analytics",
+            content: {
+              "text/csv": {
+                schema: { type: "string", format: "binary" },
+              },
+            },
+          },
+          "401": {
+            description: "Unauthorized",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
     "/publishers/leaderboard": {
       get: {
         tags: ["Publishers"],

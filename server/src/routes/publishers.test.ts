@@ -320,3 +320,89 @@ describe("GET /publishers/me/analytics — auth + aggregation (#294)", () => {
     });
   });
 });
+
+describe("GET /publishers/me/analytics.csv — CSV export (#1386)", () => {
+  beforeEach(() => {
+    publishersLookupRows = [authedPublisher];
+    resourcesRows = [];
+    paymentsRows = [];
+  });
+
+  it("returns 401 without a valid API key", async () => {
+    publishersLookupRows = [];
+    const res = await request(createTestApp())
+      .get("/publishers/me/analytics.csv")
+      .set("x-api-key", "mv_wrong-key");
+    expect(res.status).toBe(401);
+  });
+
+  it("returns header-only CSV when publisher has no resources", async () => {
+    const res = await request(createTestApp())
+      .get("/publishers/me/analytics.csv")
+      .set("x-api-key", VALID_API_KEY);
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/text\/csv/);
+    expect(res.headers["content-disposition"]).toContain('filename="analytics.csv"');
+    expect(res.text).toBe(
+      "resource_id,title,price,verification_status,listed,created_at,total_sales,total_earned",
+    );
+  });
+
+  it("exports rows with correct aggregation and escaped CSV fields", async () => {
+    resourcesRows = [
+      {
+        id: "res-1",
+        title: 'Doc, "special"',
+        price: "5.00",
+        verificationStatus: "verified",
+        listed: true,
+        createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      },
+      {
+        id: "res-2",
+        title: "=SUM(A1:A2)",
+        price: "1.50",
+        verificationStatus: "pending",
+        listed: false,
+        createdAt: new Date("2026-01-03T00:00:00.000Z"),
+      },
+    ];
+    paymentsRows = [
+      {
+        id: "pay-1",
+        resourceId: "res-1",
+        payerAddress: "GBUYER",
+        recipientAddress: "GALICE",
+        amount: "5.00",
+        paidAt: new Date("2026-01-02"),
+      },
+      {
+        id: "pay-2",
+        resourceId: "res-1",
+        payerAddress: "GBUYER2",
+        recipientAddress: "GSOMEONE_ELSE",
+        amount: "99.00",
+        paidAt: new Date("2026-01-03"),
+      },
+    ];
+
+    const res = await request(createTestApp())
+      .get("/publishers/me/analytics.csv")
+      .set("x-api-key", VALID_API_KEY);
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toMatch(/text\/csv/);
+    const lines = res.text.split("\n");
+    expect(lines[0]).toBe(
+      "resource_id,title,price,verification_status,listed,created_at,total_sales,total_earned",
+    );
+    // title with comma+quote is escaped; amount excludes other-recipient payment
+    expect(lines[1]).toBe(
+      'res-1,"Doc, ""special""",5.00,verified,true,2026-01-01T00:00:00.000Z,1,5.0000',
+    );
+    // formula-like title is quoted to prevent CSV injection
+    expect(lines[2]).toBe(
+      'res-2,"=SUM(A1:A2)",1.50,pending,false,2026-01-03T00:00:00.000Z,0,0.0000',
+    );
+  });
+});
