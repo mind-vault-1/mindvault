@@ -12,6 +12,9 @@
 
 extern crate alloc;
 
+mod constants;
+use crate::constants::DAY_IN_LEDGERS;
+
 use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, Address, Bytes, BytesN, Env,
     IntoVal, String, Symbol, Val, Vec,
@@ -19,7 +22,6 @@ use soroban_sdk::{
 
 // ~5s ledgers → 17,280 per day. Persistent entries are bumped ~30 days on each
 // write so an actively-managed resource is never archived out from under us.
-const DAY_IN_LEDGERS: u32 = 17280;
 const ADMIN_NOMINATION_DURATION: u32 = 7 * DAY_IN_LEDGERS;
 /// Minimum ledgers between `nominate_new_admin` and `accept_admin`.
 pub const ADMIN_NOMINATION_MIN_GAP: u32 = DAY_IN_LEDGERS;
