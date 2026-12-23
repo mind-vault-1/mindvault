@@ -6,6 +6,7 @@ import { validate, validateFields } from "../middleware/validate.js";
 import {
   filePublishBodySchema,
   catalogQuerySchema,
+  recentQuerySchema,
   linkPublishSchema,
   registerResourceSchema,
   preparePriceSchema,
@@ -20,6 +21,7 @@ import {
   createLinkResource,
   listCatalog,
   countCatalog,
+  listRecentResources,
   getResourceMeta,
   getVerificationDetails,
   delistResource,
@@ -186,6 +188,26 @@ router.get("/resources", async (req, res) => {
 
   res.json(
     catalog.map((r) => ({
+      ...r,
+      accessUrl: `${config.BASE_URL}/resources/${r.id}`,
+    })),
+  );
+});
+
+// GET /resources/recent — newest-first feed for the home page (public)
+// Registered before `/resources/:id` so "recent" isn't captured as a resource id.
+router.get("/resources/recent", async (req, res) => {
+  const parsed = recentQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid query params" });
+    return;
+  }
+
+  const limit = parsed.data.limit ?? CATALOG_DEFAULT_LIMIT;
+  const recent = await listRecentResources(limit);
+
+  res.json(
+    recent.map((r) => ({
       ...r,
       accessUrl: `${config.BASE_URL}/resources/${r.id}`,
     })),
