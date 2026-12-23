@@ -12836,3 +12836,4 @@ include!("test/pause_scope_matrix.rs");
 include!("test/fee_split_preview.rs");
 include!("test/payment_refund_royalty_987_988_993.rs");
 include!("test/stellar_wave_1168_1169_1170_1177.rs");
+include!("test/creator_sales_total.rs");
