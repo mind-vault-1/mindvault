@@ -452,6 +452,50 @@ export const openApiSpec = {
       },
     },
 
+    "/tags/top": {
+      get: {
+        tags: ["Registry"],
+        summary: "Most popular resource tags from the on-chain registry",
+        operationId: "getTopTags",
+        parameters: [
+          {
+            name: "limit",
+            in: "query",
+            required: false,
+            schema: { type: "integer", minimum: 1, maximum: 20, default: 10 },
+            description: "Maximum number of tags to return (capped at 20)",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Top tags, most popular first (cached for 60 seconds)",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      tag: { type: "string" },
+                      count: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid limit",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+          "503": {
+            description: "Registry unavailable",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
+
     // ── Resources ───────────────────────────────────────────────────────────
     "/resources": {
       get: {
