@@ -37,13 +37,31 @@ vi.mock("../db/client.js", () => ({
     select: (_cols: unknown) => ({
       from: (table: unknown) => {
         if (table === PUBLISHERS_MARKER) {
-          return { where: () => Promise.resolve(publishersLookupRows) };
+          return {
+            where: () => Promise.resolve(publishersLookupRows),
+            then: (
+              onFulfilled?: (rows: typeof publishersLookupRows) => unknown,
+              onRejected?: (reason: unknown) => unknown,
+            ) => Promise.resolve(publishersLookupRows).then(onFulfilled, onRejected),
+          };
         }
         if (table === RESOURCES_MARKER) {
-          return { where: () => Promise.resolve(resourcesRows) };
+          return {
+            where: () => Promise.resolve(resourcesRows),
+            then: (
+              onFulfilled?: (rows: typeof resourcesRows) => unknown,
+              onRejected?: (reason: unknown) => unknown,
+            ) => Promise.resolve(resourcesRows).then(onFulfilled, onRejected),
+          };
         }
         if (table === PAYMENTS_MARKER) {
-          return { where: () => Promise.resolve(paymentsRows) };
+          return {
+            where: () => Promise.resolve(paymentsRows),
+            then: (
+              onFulfilled?: (rows: typeof paymentsRows) => unknown,
+              onRejected?: (reason: unknown) => unknown,
+            ) => Promise.resolve(paymentsRows).then(onFulfilled, onRejected),
+          };
         }
         throw new Error("unexpected table in select().from()");
       },
@@ -315,6 +333,47 @@ describe("GET /publishers/me/analytics — auth + aggregation (#294)", () => {
     expect(res.body.resources).toHaveLength(1);
     expect(res.body.resources[0]).toMatchObject({
       id: "res-1",
+      totalSales: 1,
+      totalEarned: "5.0000",
+    });
+  });
+});
+
+describe("GET /publishers/leaderboard — public leaderboard & caching (#1383)", () => {
+  beforeEach(() => {
+    publishersLookupRows = [authedPublisher];
+    resourcesRows = [
+      {
+        id: "res-1",
+        publisherId: "pub-1",
+        price: "5.00",
+        listed: true,
+        verificationStatus: "verified",
+      },
+    ];
+    paymentsRows = [
+      {
+        resourceId: "res-1",
+        recipientAddress: "GALICE",
+        amount: "5.00",
+        paidAt: new Date("2026-01-02"),
+      },
+    ];
+  });
+
+  it("returns sorted leaderboard entries with short public Cache-Control and stale-while-revalidate", async () => {
+    const res = await request(createTestApp()).get("/publishers/leaderboard");
+
+    expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("public, max-age=30, stale-while-revalidate=60");
+    expect(res.body).toHaveLength(1);
+    expect(res.body[0]).toMatchObject({
+      id: "pub-1",
+      name: "Alice",
+      walletAddress: "GALICE",
+      totalResources: 1,
+      listedResources: 1,
+      verifiedResources: 1,
       totalSales: 1,
       totalEarned: "5.0000",
     });
