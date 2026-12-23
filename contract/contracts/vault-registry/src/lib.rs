@@ -200,9 +200,9 @@ pub const REGISTRY_NAME: &str = "mindvault-vault-registry";
 /// `Resource` struct's fields would require callers to change how they decode
 /// it (e.g. the tags field added in schema version 2, dispute_flag added in
 /// schema version 4, metadata_frozen_at added in schema version 6).
-pub const RESOURCE_SCHEMA_VERSION: u32 = 7;
+pub const RESOURCE_SCHEMA_VERSION: u32 = 8;
 /// The simulated prior schema that can be upgraded in place by this build.
-pub const PREVIOUS_RESOURCE_SCHEMA_VERSION: u32 = 6;
+pub const PREVIOUS_RESOURCE_SCHEMA_VERSION: u32 = 7;
 
 /// Version of the role-administration capability surface exposed through
 /// [`VaultRegistry::registry_info`]. Bump whenever optional role-related
@@ -263,6 +263,8 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("set_royalty_recipient", "creator"),
     ("set_royalty_opt_out", "creator"),
     ("get_royalty_opt_out", "—"),
+    ("set_expiry_ledger", "creator"),
+    ("get_expiry_ledger", "—"),
     ("set_listed", "creator"),
     ("set_listed_many", "creator"),
     ("delist", "creator"),
@@ -526,6 +528,7 @@ pub const ERROR_SCHEMA: &[(u32, &str, &str)] = &[
     (66, "RefundReasonHashTooLong", "`reason_hash` supplied to `record_refund` exceeds `MAX_REFUND_REASON_HASH_LEN` (64 bytes)."),
     (67, "InvalidAddress", "An address-typed argument is the registry contract itself; privileged, recipient, and owner targets must be external Stellar addresses."),
     (68, "StaleRevision", "`update_metadata_at_revision` was called with an `expected_revision` that differs from the resource's current `get_revision`; nothing is written."),
+    (69, "InvalidExpiryLedger", "`set_expiry_ledger` was called with a ledger in the past (before the current ledger sequence)."),
 ];
 
 /// Canonical list of every event topic this contract emits, paired with a
@@ -920,6 +923,10 @@ pub struct Resource {
     /// for this resource go to this address instead of the global fee_recipient.
     /// Only the resource creator may set this field via `set_royalty_recipient`.
     pub royalty_recipient: Option<Address>,
+    /// Optional ledger sequence after which the resource is treated as expired.
+    /// Expired resources are hidden from listed reads and cannot be purchased
+    /// or leased, but remain readable for audit/history until tombstoned.
+    pub expires_at_ledger: Option<u32>,
 }
 
 /// A read-only projection of a [`Resource`] returned by [`VaultRegistry::export_page`].
@@ -1446,6 +1453,10 @@ pub enum DataKey {
     /// between owners on transfer, so it is the per-creator view of
     /// `listed_count` in the same way `CreatorCount` is of `count`.
     CreatorListedCount(Address),
+    /// Number of `creator`'s resources currently in the `Tombstoned` state.
+    /// Incremented by `tombstone_resource` after the resource is removed from
+    /// the creator index; used by `creator_resource_state_count`.
+    CreatorTombstoneCount(Address),
     /// Optional 32-byte memo hash recorded at registration through
     /// `register_with_memo`, for example the `MEMO_HASH` of the transaction
     /// that announced or paid for the registration. Written once and never
@@ -2140,6 +2151,8 @@ pub enum Error {
     /// `update_metadata_at_revision` was called with an `expected_revision`
     /// that no longer matches the resource's listing revision.
     StaleRevision = 68,
+    /// A supplied expiry ledger is in the past or otherwise invalid.
+    InvalidExpiryLedger = 69,
 }
 
 #[contract]
@@ -3259,6 +3272,51 @@ impl VaultRegistry {
         Self::set_listed(env, id, false)
     }
 
+    /// Return the `expires_at_ledger` for a resource, or `None` if no expiry
+    /// is set. Errors `NotFound` if the resource does not exist (#1370).
+    pub fn get_expiry_ledger(env: Env, id: String) -> Result<Option<u32>, Error> {
+        Self::validate_resource_id(&id)?;
+        let resource = Self::load(&env, &id)?;
+        Ok(resource.expires_at_ledger)
+    }
+
+    /// Set or clear the optional expiry ledger for a resource (#1370).
+    /// reaches or exceeds `n`, the resource is treated as unlisted in catalog
+    /// reads (`list_listed`, `list_listed_page`) and payment/lease checks.
+    /// Setting `None` clears a previously set expiry, re-exposing the resource.
+    ///
+    /// Only the creator may call this. The resource must be in a mutable
+    /// creator-controlled state (`Listed` or `Delisted`); frozen, disputed, or
+    /// tombstoned resources are rejected with `ResourceNotMutable`. Setting a
+    /// ledger that is at or before the current sequence errors
+    /// `InvalidExpiryLedger`.
+    pub fn set_expiry_ledger(
+        env: Env,
+        id: String,
+        expires_at_ledger: Option<u32>,
+    ) -> Result<(), Error> {
+        Self::require_not_paused(&env)?;
+        Self::validate_resource_id(&id)?;
+        let mut resource = Self::load(&env, &id)?;
+        resource.creator.require_auth();
+        if !matches!(
+            resource.state,
+            ResourceState::Listed | ResourceState::Delisted
+        ) {
+            return Err(Error::ResourceNotMutable);
+        }
+        if let Some(expiry) = expires_at_ledger {
+            if expiry <= env.ledger().sequence() {
+                return Err(Error::InvalidExpiryLedger);
+            }
+        }
+        resource.expires_at_ledger = expires_at_ledger;
+        Self::save(&env, &mut resource);
+        env.events()
+            .publish((symbol_short!("setexpiry"), id), expires_at_ledger);
+        Ok(())
+    }
+
     /// Freeze an otherwise active resource. The creator may freeze a listed or
     /// delisted resource, and may restore it (or a post-dispute `Frozen`
     /// resolution) through `reactivate_resource`. This lifecycle freeze is
@@ -3442,6 +3500,13 @@ impl VaultRegistry {
         Self::remove_from_creator_index(&env, &resource.creator, &id);
         let owned = Self::creator_count(&env, &resource.creator);
         Self::set_creator_count(&env, &resource.creator, owned.saturating_sub(1));
+
+        // Track per-creator tombstone count so `creator_resource_state_count`
+        // can return the correct value for `ResourceState::Tombstoned`.
+        let tc_key = DataKey::CreatorTombstoneCount(resource.creator.clone());
+        let tc: u32 = env.storage().persistent().get(&tc_key).unwrap_or(0);
+        env.storage().persistent().set(&tc_key, &tc.saturating_add(1));
+        Self::bump_persistent(&env, &tc_key);
 
         env.storage()
             .persistent()
@@ -3656,6 +3721,7 @@ impl VaultRegistry {
     /// - Resources are ordered by registration sequence.
     /// - `limit` is capped at `20`.
     /// - Delisted resources are skipped; relisted resources will reappear.
+    /// - Expired resources (`expires_at_ledger` reached) are excluded (#1370).
     /// - Returns an empty `Vec` if no listed resources fall in range.
     pub fn list_listed(env: Env, start: u32, limit: u32) -> Vec<Resource> {
         let total: u32 = env.storage().instance().get(&DataKey::Count).unwrap_or(0);
@@ -3673,7 +3739,9 @@ impl VaultRegistry {
                     .get::<DataKey, Resource>(&res_key)
                 {
                     Self::bump_persistent(&env, &res_key);
-                    if resource.state == ResourceState::Listed {
+                    if resource.state == ResourceState::Listed
+                        && !Self::is_resource_expired(&env, &resource)
+                    {
                         result.push_back(resource);
                     }
                 }
@@ -3740,6 +3808,16 @@ impl VaultRegistry {
         creator: Address,
         state: ResourceState,
     ) -> u32 {
+        // Tombstoned resources are removed from the creator index by
+        // `tombstone_resource`, so they cannot be found by scanning the
+        // creator list. A dedicated per-creator counter is maintained instead.
+        if state == ResourceState::Tombstoned {
+            return env
+                .storage()
+                .persistent()
+                .get::<DataKey, u32>(&DataKey::CreatorTombstoneCount(creator))
+                .unwrap_or(0);
+        }
         let ids = Self::creator_list(&env, &creator);
         let mut count = 0u32;
         for i in 0..ids.len() {
@@ -3974,9 +4052,11 @@ impl VaultRegistry {
     /// `list_listed` with next-cursor metadata: `cursor` and `next_cursor`
     /// are global catalog indexes (same domain as `list_page`), so a page
     /// boundary is stable however many resources change state between calls.
+    /// Expired resources (`expires_at_ledger` reached) are excluded (#1370).
     pub fn list_listed_page(env: Env, cursor: u32, limit: u32) -> CatalogPage {
         Self::scan_catalog(&env, cursor, limit, |resource| {
             resource.state == ResourceState::Listed
+                && !Self::is_resource_expired(&env, resource)
         })
     }
 
@@ -8441,7 +8521,7 @@ impl VaultRegistry {
         // The referenced resource must exist and be for sale: a delisted,
         // frozen, disputed, or tombstoned resource must not accept payments.
         let resource = Self::load(env, &resource_id)?;
-        if resource.state != ResourceState::Listed {
+        if resource.state != ResourceState::Listed || Self::is_resource_expired(env, &resource) {
             return Err(Error::ResourceNotMutable);
         }
 
@@ -8923,6 +9003,15 @@ impl VaultRegistry {
             .ok_or(Error::NotFound)?;
         Self::ensure_supported_resource_schema(&resource)?;
         Ok(resource)
+    }
+
+    /// Returns `true` when the resource has an `expires_at_ledger` set and
+    /// the current ledger sequence has reached or passed it.
+    fn is_resource_expired(env: &Env, resource: &Resource) -> bool {
+        resource
+            .expires_at_ledger
+            .map(|e| env.ledger().sequence() >= e)
+            .unwrap_or(false)
     }
 
     /// Admit only the current layout and one explicitly supported predecessor.
@@ -9582,7 +9671,7 @@ impl VaultRegistry {
         Self::validate_tx_hash(&tx_hash)?;
 
         let resource = Self::load(env, &resource_id)?;
-        if resource.state != ResourceState::Listed {
+        if resource.state != ResourceState::Listed || Self::is_resource_expired(env, &resource) {
             return Err(Error::ResourceNotMutable);
         }
         if amount != Self::tier_price(resource.price, tier)? {
@@ -10122,6 +10211,7 @@ impl VaultRegistry {
             version: 1,
             content_hash: content_hash.clone(),
             royalty_recipient: None,
+            expires_at_ledger: None,
         };
         env.storage().persistent().set(&key, &resource);
         Self::bump_persistent(&env, &key);

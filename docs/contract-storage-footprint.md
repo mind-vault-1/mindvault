@@ -38,7 +38,7 @@ baseline for comparing one revision of the contract against another.
 | Entry                      | Map        | Key | Value | Total | Budget |
 | -------------------------- | ---------- | --: | ----: | ----: | -----: |
 | Resource (max-size)        | persistent |  60 |  1552 |  1612 |   1700 |
-| Resource (typical)         | persistent |  48 |   592 |   640 |    640 |
+| Resource (typical)         | persistent |  48 |   624 |   672 |    704 |
 | Index(u32) -> id           | persistent |  36 |    32 |    68 |     96 |
 | Count                      | instance   |  28 |     8 |    36 |     48 |
 | TagCount (max-size tag)    | instance   |  68 |     8 |    76 |    160 |

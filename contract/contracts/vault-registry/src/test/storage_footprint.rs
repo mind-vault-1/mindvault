@@ -214,7 +214,7 @@ fn storage_footprint_report() {
             "Resource (typical)",
             DataKey::Resource(typical_id.clone()),
             StorageKind::Persistent,
-            640,
+            704,
         ),
         (
             "Index(u32) -> id",

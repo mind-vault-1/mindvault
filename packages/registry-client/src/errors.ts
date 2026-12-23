@@ -80,6 +80,7 @@ export const Errors = {
   66: { message: "RefundReasonHashTooLong" },
   67: { message: "InvalidAddress" },
   68: { message: "StaleRevision" },
+  69: { message: "InvalidExpiryLedger" },
 } as const;
 
 /** A vault-registry error code (the on-chain discriminant). */
@@ -166,6 +167,7 @@ export const ERROR_DESCRIPTIONS = {
   66: "`reason_hash` supplied to `record_refund` exceeds `MAX_REFUND_REASON_HASH_LEN` (64 bytes).",
   67: "An address-typed argument is the registry contract itself; privileged, recipient, and owner targets must be external Stellar addresses.",
   68: "`update_metadata_at_revision` was called with an `expected_revision` that differs from the resource's current `get_revision`; nothing is written.",
+  69: "`set_expiry_ledger` was called with a ledger in the past (before the current ledger sequence).",
 } as const;
 
 /**

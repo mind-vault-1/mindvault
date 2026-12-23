@@ -10493,7 +10493,7 @@ fn storage_key_variant(env: &Env, key: &DataKey) -> Symbol {
 /// Every `DataKey` variant, with the name and arity it must keep across
 /// upgrades. Adding a variant means adding a row here — the exhaustive match in
 /// `storage_key_migration_covers_every_variant` will not compile until you do.
-fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 48] {
+fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 50] {
     let id = String::from_str(env, "migkey");
     let who = Address::generate(env);
     [
@@ -10517,6 +10517,11 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 48] {
         (
             DataKey::PaymentIndex(id.clone(), who.clone()),
             "PaymentIndex",
+            3,
+        ),
+        (
+            DataKey::PaymentReceiptIds(id.clone(), who.clone()),
+            "PaymentReceiptIds",
             3,
         ),
         (DataKey::PaymentTxHash(id.clone()), "PaymentTxHash", 2),
@@ -10570,6 +10575,11 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 48] {
         (
             DataKey::CreatorListedCount(who.clone()),
             "CreatorListedCount",
+            2,
+        ),
+        (
+            DataKey::CreatorTombstoneCount(who.clone()),
+            "CreatorTombstoneCount",
             2,
         ),
         (DataKey::MemoHash(id.clone()), "MemoHash", 2),
@@ -10701,7 +10711,7 @@ fn storage_key_migration_covers_every_variant() {
     let contract = storage_key_wire_contract(&env);
     assert_eq!(
         contract.len(),
-        48,
+        50,
         "storage_key_wire_contract must list every DataKey variant"
     );
 
@@ -10755,6 +10765,8 @@ fn storage_key_migration_covers_every_variant() {
             DataKey::MetadataPointers(_) => "MetadataPointers",
             DataKey::RecoveryAdmin => "RecoveryAdmin",
             DataKey::Revision(_) => "Revision",
+            DataKey::PaymentReceiptIds(_, _) => "PaymentReceiptIds",
+            DataKey::CreatorTombstoneCount(_) => "CreatorTombstoneCount",
         };
         assert_eq!(
             matched, *name,
@@ -12836,3 +12848,4 @@ include!("test/pause_scope_matrix.rs");
 include!("test/fee_split_preview.rs");
 include!("test/payment_refund_royalty_987_988_993.rs");
 include!("test/stellar_wave_1168_1169_1170_1177.rs");
+include!("test/resource_expiry.rs");

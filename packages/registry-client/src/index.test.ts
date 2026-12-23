@@ -162,6 +162,7 @@ describe("generated bindings (drift guard)", () => {
     66: "RefundReasonHashTooLong",
     67: "InvalidAddress",
     68: "StaleRevision",
+    69: "InvalidExpiryLedger",
   };
   // The full set of contract methods consumers call, mirroring the contract's
   // METHOD_SCHEMA. Adding, removing or renaming a contract function changes
@@ -188,6 +189,7 @@ describe("generated bindings (drift guard)", () => {
     "creator_earnings_estimate",
     "creator_listed_count",
     "creator_resource_count",
+    "creator_resource_state_count",
     "delist",
     "emergency_delist",
     "exists",
@@ -260,6 +262,7 @@ describe("generated bindings (drift guard)", () => {
     "override_purchase_receipt_anchor",
     "pause_until",
     "payment_pause_until",
+    "payment_receipt_page",
     "pending_admin",
     "pending_admin_expiry",
     "propose_transfer",
