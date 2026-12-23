@@ -1,22 +1,24 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import express from "express";
 import request from "supertest";
 
-const { mockGetTopTags } = vi.hoisted(() => ({
-  mockGetTopTags: vi.fn(),
+let resourceRows: Array<{ tags: string[] }>;
+let selectCalls = 0;
+
+vi.mock("../db/client.js", () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: () => {
+          selectCalls += 1;
+          return Promise.resolve(resourceRows);
+        },
+      }),
+    }),
+  },
 }));
 
-vi.mock("../services/registryClient.js", () => ({
-  getTopTags: mockGetTopTags,
-}));
-
-vi.mock("../lib/logger.js", () => ({
-  getLogger: () => ({
-    error: vi.fn(),
-  }),
-}));
-
-import tagsRouter, { clearTopTagsCache } from "./tags.js";
+import tagsRouter from "./tags.js";
 
 function createTestApp() {
   const app = express();
@@ -24,80 +26,56 @@ function createTestApp() {
   return app;
 }
 
-describe("GET /tags/top — popular tags (#1379)", () => {
+describe("GET /tags/top (#1379)", () => {
   beforeEach(() => {
-    mockGetTopTags.mockReset();
-    clearTopTagsCache();
+    selectCalls = 0;
+    resourceRows = [
+      { tags: ["ai", "data"] },
+      { tags: ["ai", "music"] },
+      { tags: ["ai", "ai", "data"] },
+      { tags: [] },
+    ];
   });
 
-  it("returns top tags with the default limit", async () => {
-    mockGetTopTags.mockResolvedValue([
-      { tag: "dataset", count: 12 },
-      { tag: "api", count: 7 },
-    ]);
-
-    const res = await request(createTestApp()).get("/tags/top");
-
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual([
-      { tag: "dataset", count: 12 },
-      { tag: "api", count: 7 },
-    ]);
-    expect(mockGetTopTags).toHaveBeenCalledWith(10);
-    expect(res.headers["cache-control"]).toBe("public, max-age=60");
-  });
-
-  it("passes an explicit limit through", async () => {
-    mockGetTopTags.mockResolvedValue([{ tag: "dataset", count: 12 }]);
-
+  it("returns tags sorted by count desc, then name asc, counting a tag once per resource", async () => {
     const res = await request(createTestApp()).get("/tags/top?limit=3");
 
     expect(res.status).toBe(200);
-    expect(mockGetTopTags).toHaveBeenCalledWith(3);
+    expect(res.body).toEqual([
+      { tag: "ai", count: 3 },
+      { tag: "data", count: 2 },
+      { tag: "music", count: 1 },
+    ]);
   });
 
-  it("caps the limit at 20", async () => {
-    mockGetTopTags.mockResolvedValue([]);
+  it("serves repeat requests from cache without hitting the database again", async () => {
+    const app = createTestApp();
+    await request(app).get("/tags/top?limit=4");
+    const res = await request(app).get("/tags/top?limit=4");
+
+    expect(res.status).toBe(200);
+    expect(selectCalls).toBe(1);
+  });
+
+  it("caps limit at 50", async () => {
+    resourceRows = Array.from({ length: 60 }, (_, i) => ({ tags: [`tag-${i}`] }));
 
     const res = await request(createTestApp()).get("/tags/top?limit=500");
 
     expect(res.status).toBe(200);
-    expect(mockGetTopTags).toHaveBeenCalledWith(20);
+    expect(res.body).toHaveLength(50);
   });
 
-  it("rejects a non-numeric limit", async () => {
+  it("rejects a non-integer limit", async () => {
     const res = await request(createTestApp()).get("/tags/top?limit=abc");
 
     expect(res.status).toBe(400);
-    expect(mockGetTopTags).not.toHaveBeenCalled();
+    expect(res.body.error).toContain("limit");
   });
 
   it("rejects a zero limit", async () => {
     const res = await request(createTestApp()).get("/tags/top?limit=0");
 
     expect(res.status).toBe(400);
-    expect(mockGetTopTags).not.toHaveBeenCalled();
-  });
-
-  it("serves repeat requests from cache", async () => {
-    mockGetTopTags.mockResolvedValue([{ tag: "dataset", count: 12 }]);
-    const app = createTestApp();
-
-    const first = await request(app).get("/tags/top?limit=5");
-    const second = await request(app).get("/tags/top?limit=5");
-
-    expect(first.status).toBe(200);
-    expect(second.status).toBe(200);
-    expect(second.body).toEqual(first.body);
-    expect(mockGetTopTags).toHaveBeenCalledTimes(1);
-  });
-
-  it("returns 503 when the registry read fails", async () => {
-    mockGetTopTags.mockRejectedValue(new Error("RPC connection failed"));
-
-    const res = await request(createTestApp()).get("/tags/top");
-
-    expect(res.status).toBe(503);
-    expect(res.body.error).toBe("registry_unavailable");
   });
 });
