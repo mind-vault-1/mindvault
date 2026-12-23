@@ -1,4 +1,5 @@
 import { Router, type Router as RouterType } from "express";
+import { createHash } from "node:crypto";
 import { apiKeyAuth } from "../middleware/apiKeyAuth.js";
 import { requestSignatureAuth } from "../middleware/requestSignatureAuth.js";
 import { singleFileUpload, validateUploadContentType } from "../middleware/uploadGuards.js";
@@ -49,6 +50,40 @@ const router: RouterType = Router();
 
 const DEFAULT_PAGE_LIMIT = 20;
 const MAX_PAGE_LIMIT = 100;
+
+function normalizeWeakTag(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith("W/") ? trimmed.slice(2) : trimmed;
+}
+
+/**
+ * Evaluate If-None-Match using weak comparison (RFC 9110 §13.1.2).
+ * Supports `*`, a single entity tag, and comma-separated entity tags.
+ */
+function ifNoneMatchMatches(header: string | undefined, currentEtag: string): boolean {
+  if (!header) return false;
+  const trimmed = header.trim();
+  if (!trimmed) return false;
+
+  const tags: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (const ch of trimmed) {
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+    } else if (ch === "," && !inQuotes) {
+      tags.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  tags.push(current.trim());
+
+  const currentValue = normalizeWeakTag(currentEtag);
+  return tags.some((tag) => tag === "*" || normalizeWeakTag(tag) === currentValue);
+}
 
 // POST /resources — publish a resource (authenticated)
 router.post(
@@ -184,12 +219,21 @@ router.get("/resources", async (req, res) => {
   res.setHeader("X-Offset", String(offset));
   if (nextOffset !== null) res.setHeader("X-Next-Offset", String(nextOffset));
 
-  res.json(
-    catalog.map((r) => ({
-      ...r,
-      accessUrl: `${config.BASE_URL}/resources/${r.id}`,
-    })),
-  );
+  const payload = catalog.map((r) => ({
+    ...r,
+    accessUrl: `${config.BASE_URL}/resources/${r.id}`,
+  }));
+  const body = JSON.stringify(payload);
+  const etag = `W/"${createHash("sha256").update(body, "utf8").digest("hex")}"`;
+
+  res.setHeader("ETag", etag);
+
+  if (ifNoneMatchMatches(req.header("If-None-Match"), etag)) {
+    res.status(304).end();
+    return;
+  }
+
+  res.type("application/json").send(body);
 });
 
 // GET /resources/:id/meta — resource preview (public)
