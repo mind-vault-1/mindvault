@@ -86,7 +86,7 @@ fn old_verifier_active_until_acceptance() {
 
     // Old verifier can still set verification status while proposal is pending.
     let (_, creator, _) = setup();
-    let resource_id = String::from_str(&env, "res-rotate-1");
+    let _resource_id = String::from_str(&env, "res-rotate-1");
     let _ = creator; // unused; we just check is_verifier
     assert!(client.is_verifier(&old_v), "old verifier must stay active until acceptance");
 }
@@ -353,7 +353,7 @@ fn accept_too_soon_after_propose_is_rejected() {
 fn propose_requires_admin_auth() {
     let (env, _creator, _admin, client) = setup_with_admin();
     let old_v = Address::generate(&env);
-    let new_v = Address::generate(&env);
+    let _new_v = Address::generate(&env);
     let stranger = Address::generate(&env);
     client.add_verifier(&old_v);
 

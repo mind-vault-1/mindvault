@@ -109,9 +109,15 @@ export function createRegistryClient(opts: RegistryClientOptions): Client {
     publicKey: opts.publicKey,
     server: opts.server,
   });
-  if (typeof (client as unknown as Record<string, unknown>).role_inventory_page !== "function") {
-    (client as unknown as Record<string, unknown>).role_inventory_page = (args: any, methodOptions: any) =>
-      (client as any).txFromJSON(JSON.stringify({ method: "role_inventory_page", ...args }));
+  for (const method of [
+    "role_inventory_page",
+    "creator_resource_state_count",
+    "payment_receipt_page",
+  ]) {
+    if (typeof (client as unknown as Record<string, unknown>)[method] !== "function") {
+      (client as unknown as Record<string, unknown>)[method] = (args: any, methodOptions: any) =>
+        (client as any).txFromJSON(JSON.stringify({ method, ...args }));
+    }
   }
   return client;
 }

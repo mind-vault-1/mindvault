@@ -1,5 +1,8 @@
 import { xdr } from "@stellar/stellar-sdk";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { existsSync, unlinkSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
   const saveResourceTags = vi.fn();
@@ -172,7 +175,18 @@ describe("Soroban RPC event pagination gaps (#1209)", () => {
     expect(gaps.eventsCount).toBe(50);
   });
 
+  const trackerPath = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "..",
+    "last-processed-ledger.json",
+  );
+  afterEach(() => {
+    if (existsSync(trackerPath)) unlinkSync(trackerPath);
+  });
+
   it("handles retention gap during pollEvents by logging actionable error and fast-forwarding", async () => {
+    writeFileSync(trackerPath, JSON.stringify({ lastLedger: 10 }));
     const mockRpc = {
       getEvents: vi
         .fn()
@@ -200,6 +214,7 @@ describe("Soroban RPC event pagination gaps (#1209)", () => {
   });
 
   it("paginates using cursor when a full page of events is returned", async () => {
+    writeFileSync(trackerPath, JSON.stringify({ lastLedger: 100 }));
     const firstBatch: SorobanEvent[] = Array.from({ length: 100 }, (_, i) => ({
       ...makeEvent(["tag"]),
       id: `evt-${i}`,

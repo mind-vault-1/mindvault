@@ -120,7 +120,17 @@ Generated and checked-in artifacts:
 | `src/test/tag_prefix_search.rs`                  | yes      | `search_by_tag_prefix` (#974)                                                                                     |
 | `src/test/tags.rs`                               | no       | Tag removal events and `set_tags` validation (most also in `test.rs`)                                             |
 | `src/test/tombstone_read.rs`                     | yes      | Read behaviour after tombstoning (#624)                                                                           |
-| `src/test/ttl_operator_lifecycle.rs`             | yes      | TTL refresh behaviour behind [`contract-ttl-lifecycle.md`](contract-ttl-lifecycle.md)                             |
+| `src/test/ttl_operator_lifecycle.rs`             | no       | TTL refresh behaviour behind [`contract-ttl-lifecycle.md`](contract-ttl-lifecycle.md)                             |
+| `src/test/atomic_tag_replacement.rs`             | no       | Atomic batch tag replacement via `set_tags` (#1260)                                                               |
+| `src/test/creator_index_transfer.rs`             | yes      | Creator index consistency across ownership transfers (#1167)                                                      |
+| `src/test/event_indexing_guide.rs`               | yes      | Validates `docs/contract-event-indexing.md` matches emitted events (#1258)                                        |
+| `src/test/fee_arithmetic_and_refund_reason.rs`   | no       | Fee arithmetic and refund reason hash (#986, #1171)                                                               |
+| `src/test/fee_split_preview.rs`                  | yes      | Read-only `preview_fee_split` tests (#989)                                                                        |
+| `src/test/payment_ownership_binding.rs`          | no       | Receipt ownership binding (#1241)                                                                                 |
+| `src/test/registry_migration_compatibility.rs`   | yes      | Registry migration compatibility report (#1185)                                                                   |
+| `src/test/stellar_address_validation.rs`         | no       | Consistent Stellar address validation (#1183)                                                                     |
+| `src/test/verifier_key_history.rs`               | yes      | Registry-wide verifier key history (#1238)                                                                        |
+| `src/test/verifier_rotation_two_step.rs`         | yes      | Two-step verifier-key rotation (#1239)                                                                            |
 
 ### About the files that are not compiled
 

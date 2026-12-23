@@ -4,8 +4,8 @@
 # so `make build` and `make preflight` work from this directory.
 WORKSPACE_DIR := $(realpath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
 WASM_FILE := $(WORKSPACE_DIR)/target/wasm32v1-none/release/vault_registry.wasm
-# 172 KiB leaves room for the restored maintenance, memo, and flag-deadline APIs.
-WASM_MAX_SIZE := 176128
+# 224 KiB accommodates the full registry API surface and contractmeta! entries (~224.9 KB).
+WASM_MAX_SIZE := 229376
 
 default: build
 

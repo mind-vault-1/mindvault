@@ -13,9 +13,20 @@
 extern crate alloc;
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Bytes, BytesN, Env,
-    IntoVal, String, Symbol, Val, Vec,
+    contract, contracterror, contractimpl, contractmeta, contracttype, symbol_short, Address,
+    Bytes, BytesN, Env, IntoVal, String, Symbol, Val, Vec,
 };
+
+contractmeta!(key = "name", val = "MindVault Vault Registry");
+contractmeta!(
+    key = "description",
+    val = "On-chain registry of MindVault vault resources on Stellar: creator ownership, USDC pricing, and metadata pointers."
+);
+contractmeta!(
+    key = "repo",
+    val = "https://github.com/mind-vault-1/mindvault"
+);
+contractmeta!(key = "version", val = "0.0.0");
 
 // ~5s ledgers → 17,280 per day. Persistent entries are bumped ~30 days on each
 // write so an actively-managed resource is never archived out from under us.
@@ -2145,6 +2156,7 @@ pub enum Error {
 #[contract]
 pub struct VaultRegistry;
 
+#[allow(clippy::too_many_arguments)]
 #[contractimpl]
 impl VaultRegistry {
     /// Register a new resource. Price is in USDC base units (7 decimals).
@@ -2936,7 +2948,7 @@ impl VaultRegistry {
 
         // Phase 2: plan the index delta against the previous tags.
         let prev_tags = resource.tags.clone();
-        let (removed, added) = Self::tag_set_delta(&env, &prev_tags, &norm_tags);
+        let (_removed, _added) = Self::tag_set_delta(&env, &prev_tags, &norm_tags);
 
         // Update the tag index: remove the resource from each old tag's index
         // entry, then add it to each new tag's entry. Only done once — the
@@ -3735,11 +3747,7 @@ impl VaultRegistry {
     /// Number of resources currently owned by `creator` in `state`. The read
     /// walks the creator's resource index; no storage is written and no event
     /// is emitted, so rejected reads cannot change state.
-    pub fn creator_resource_state_count(
-        env: Env,
-        creator: Address,
-        state: ResourceState,
-    ) -> u32 {
+    pub fn creator_resource_state_count(env: Env, creator: Address, state: ResourceState) -> u32 {
         let ids = Self::creator_list(&env, &creator);
         let mut count = 0u32;
         for i in 0..ids.len() {
@@ -5797,6 +5805,7 @@ impl VaultRegistry {
     /// and the fee recipient. The destination share is floored independently
     /// and the recipient receives the remainder, so the two legs always add up
     /// to the persisted platform fee even for sub-base-unit amounts.
+    #[cfg(test)]
     fn fee_destination_amount(platform_amount: i128, destination_bps: u32) -> i128 {
         platform_amount * i128::from(destination_bps) / i128::from(FEE_BPS_DENOM)
     }
@@ -6446,7 +6455,11 @@ impl VaultRegistry {
         while i < total && items.len() < page_size {
             let receipt_id = ids.get(i).unwrap();
             let key = DataKey::PaymentReceipt(receipt_id);
-            if let Some(receipt) = env.storage().persistent().get::<DataKey, PaymentReceipt>(&key) {
+            if let Some(receipt) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, PaymentReceipt>(&key)
+            {
                 Self::bump_persistent(&env, &key);
                 items.push_back(receipt);
             }
@@ -7775,7 +7788,7 @@ impl VaultRegistry {
             .persistent()
             .get(&index_key)
             .unwrap_or_else(|| Vec::new(&env));
-        if index.len() != 0 {
+        if !index.is_empty() {
             Self::bump_persistent(&env, &index_key);
         }
 
