@@ -235,6 +235,42 @@ export const openApiSpec = {
           networkPassphrase: { type: "string" },
         },
       },
+      Lease: {
+        type: "object",
+        properties: {
+          resourceId: { type: "string" },
+          holder: {
+            type: "string",
+            description: "Stellar account (G...) or contract (C...) address",
+          },
+          tier: { type: "string", enum: ["hour", "day", "week"] },
+          state: { type: "string", enum: ["Pending", "Active", "Revoked"] },
+          startLedger: { type: "integer" },
+          expiryLedger: { type: "integer" },
+          amountStroops: { type: "string", example: "5000000" },
+          amountUsdc: { type: "string", example: "0.5000000" },
+          txHash: { type: "string" },
+          recordedAt: { type: "integer" },
+          active: {
+            type: "boolean",
+            description:
+              "True while the lease is Active and the current ledger is below expiryLedger",
+          },
+        },
+        required: [
+          "resourceId",
+          "holder",
+          "tier",
+          "state",
+          "startLedger",
+          "expiryLedger",
+          "amountStroops",
+          "amountUsdc",
+          "txHash",
+          "recordedAt",
+          "active",
+        ],
+      },
     },
   },
   paths: {
@@ -623,6 +659,51 @@ export const openApiSpec = {
           },
           "404": {
             description: "Not found",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
+    "/resources/{id}/leases/{holder}": {
+      get: {
+        tags: ["Resources"],
+        summary: "Get on-chain lease status for a resource and holder",
+        operationId: "getResourceLease",
+        description:
+          "Proxies on-chain get_lease and lease_is_active for the given resource ID and Stellar address.",
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string", minLength: 1, maxLength: 128 },
+            description: "Resource ID",
+          },
+          {
+            name: "holder",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+            description: "Stellar account (G...) or contract (C...) address",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Lease found",
+            content: {
+              "application/json": { schema: { $ref: "#/components/schemas/Lease" } },
+            },
+          },
+          "400": {
+            description: "Invalid resource ID or Stellar address",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+          "404": {
+            description: "No lease found for this resource and holder",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+          "503": {
+            description: "On-chain lease lookup failed",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
           },
         },
