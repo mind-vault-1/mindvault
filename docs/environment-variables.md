@@ -12,6 +12,7 @@ Copy `server/.env.example` to `server/.env` and fill in the values before runnin
 | ---------- | -------- | ----------------------- | ------------------------------------------------------------------------------------------------------- |
 | `PORT`     | no       | `4021`                  | TCP port the Express server listens on.                                                                 |
 | `BASE_URL` | no       | `http://localhost:4021` | Public base URL. Used to build `accessUrl` in API responses. Set to your deployed origin in production. |
+| `GIT_SHA`  | no       | `unknown`               | Git commit SHA reported by `GET /health` for deploy/build identification. |
 
 ---
 
