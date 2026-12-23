@@ -12627,10 +12627,7 @@ fn get_many_validates_all_ids_before_bumping_ttl() {
     let events_before = env.events().all().len();
     let ids = Vec::from_array(&env, [id.clone(), String::from_str(&env, "bad!")]);
 
-    assert_eq!(
-        client.try_get_many(&ids),
-        Err(Ok(Error::InvalidResourceId))
-    );
+    assert_eq!(client.try_get_many(&ids), Err(Ok(Error::InvalidResourceId)));
     assert_eq!(resource_storage_ttl(&env, &contract, &id), ttl_before);
     assert_eq!(env.events().all().len(), events_before);
 }
@@ -12746,10 +12743,7 @@ fn payment_receipt_page_filters_by_buyer_and_resource_and_paginates() {
         1
     );
     assert_eq!(
-        client
-            .payment_receipt_page(&id, &buyer, &0, &0)
-            .items
-            .len(),
+        client.payment_receipt_page(&id, &buyer, &0, &0).items.len(),
         0
     );
 }

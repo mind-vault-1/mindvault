@@ -3735,11 +3735,7 @@ impl VaultRegistry {
     /// Number of resources currently owned by `creator` in `state`. The read
     /// walks the creator's resource index; no storage is written and no event
     /// is emitted, so rejected reads cannot change state.
-    pub fn creator_resource_state_count(
-        env: Env,
-        creator: Address,
-        state: ResourceState,
-    ) -> u32 {
+    pub fn creator_resource_state_count(env: Env, creator: Address, state: ResourceState) -> u32 {
         let ids = Self::creator_list(&env, &creator);
         let mut count = 0u32;
         for i in 0..ids.len() {
@@ -6446,7 +6442,11 @@ impl VaultRegistry {
         while i < total && items.len() < page_size {
             let receipt_id = ids.get(i).unwrap();
             let key = DataKey::PaymentReceipt(receipt_id);
-            if let Some(receipt) = env.storage().persistent().get::<DataKey, PaymentReceipt>(&key) {
+            if let Some(receipt) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, PaymentReceipt>(&key)
+            {
                 Self::bump_persistent(&env, &key);
                 items.push_back(receipt);
             }

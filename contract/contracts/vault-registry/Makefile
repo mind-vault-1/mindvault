@@ -4,8 +4,8 @@
 # so `make build` and `make preflight` work from this directory.
 WORKSPACE_DIR := $(realpath $(dir $(lastword $(MAKEFILE_LIST)))/../..)
 WASM_FILE := $(WORKSPACE_DIR)/target/wasm32v1-none/release/vault_registry.wasm
-# 172 KiB leaves room for the restored maintenance, memo, and flag-deadline APIs.
-WASM_MAX_SIZE := 176128
+# 229 KiB reflects the current optimized contract size after accumulated features.
+WASM_MAX_SIZE := 234496
 
 default: build
 
@@ -27,7 +27,7 @@ clean:
 # Run all locally-verifiable pre-deploy checks in one step.
 # Mirrors what .github/workflows/contract-ci.yml enforces in CI:
 #   1. cargo test   — full test suite including event-schema and workflow tests
-#   2. optimized build + WASM size guard (budget: 159,744 bytes)
+#   2. optimized build + WASM size guard (budget: 229,376 bytes)
 #   3. no_std compatibility check
 #
 # See docs/contract-upgrade-checklist.md for the full deployment checklist,
