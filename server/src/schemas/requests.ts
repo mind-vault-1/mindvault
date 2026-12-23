@@ -104,3 +104,14 @@ export const catalogQuerySchema = z
       path: ["minPrice"],
     },
   );
+
+export const PAYMENTS_DEFAULT_LIMIT = 20;
+export const PAYMENTS_MAX_LIMIT = 100;
+
+/** Query params for GET /buyers/:address/payments. */
+export const buyerPaymentsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(PAYMENTS_MAX_LIMIT).optional(),
+    cursor: z.string().min(1).optional(),
+  })
+  .strict();
