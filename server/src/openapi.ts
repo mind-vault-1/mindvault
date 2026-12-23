@@ -452,6 +452,56 @@ export const openApiSpec = {
       },
     },
 
+    "/publishers/{address}": {
+      get: {
+        tags: ["Publishers"],
+        summary: "Public creator profile with resource and sales stats",
+        operationId: "getPublisherPublicProfile",
+        parameters: [
+          {
+            name: "address",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+            description: "Stellar wallet address",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Public profile (non-sensitive fields only)",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    name: { type: "string" },
+                    walletAddress: { type: "string" },
+                    joinedAt: { type: "string", format: "date-time" },
+                    stats: {
+                      type: "object",
+                      properties: {
+                        totalResources: { type: "integer" },
+                        listedResources: { type: "integer" },
+                        verifiedResources: { type: "integer" },
+                        totalSales: { type: "integer" },
+                        totalEarned: { type: "string" },
+                        currency: { type: "string" },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "404": {
+            description: "No publisher found for this wallet",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
+
     // ── Resources ───────────────────────────────────────────────────────────
     "/resources": {
       get: {
