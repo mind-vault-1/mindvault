@@ -1101,6 +1101,134 @@ fn set_price_updates_value() {
         Err(Ok(Error::InvalidPrice))
     );
 }
+
+#[test]
+fn sale_price_is_effective_until_expiry_boundary() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "saleres");
+    client.register(
+        &creator,
+        &id,
+        &1_000i128,
+        &String::from_str(&env, "ipfs://m"),
+        &empty_tags(&env),
+    );
+    assert_eq!(client.effective_price(&id), 1_000i128);
+
+    let until = env.ledger().sequence() + 10;
+    client.set_sale_price(&id, &400i128, &until);
+    assert_eq!(client.effective_price(&id), 400i128);
+    // The base price is never rewritten by a sale.
+    assert_eq!(client.get(&id).price, 1_000i128);
+
+    // Last active ledger: one before the exclusive expiry bound.
+    env.ledger().set_sequence_number(until - 1);
+    assert_eq!(client.effective_price(&id), 400i128);
+
+    // At `until_ledger` the sale has expired and the base price applies.
+    env.ledger().set_sequence_number(until);
+    assert_eq!(client.effective_price(&id), 1_000i128);
+    env.ledger().set_sequence_number(until + 5);
+    assert_eq!(client.effective_price(&id), 1_000i128);
+
+    // An already-expired sale and an invalid price are both rejected.
+    assert_eq!(
+        client.try_set_sale_price(&id, &400i128, &until),
+        Err(Ok(Error::InvalidPrice))
+    );
+    assert_eq!(
+        client.try_set_sale_price(&id, &0i128, &(until + 10)),
+        Err(Ok(Error::InvalidPrice))
+    );
+    assert_eq!(
+        client.try_effective_price(&String::from_str(&env, "missing")),
+        Err(Ok(Error::NotFound))
+    );
+}
+
+#[test]
+fn set_sale_price_requires_creator_auth() {
+    let (env, _owner, _stranger, client, id) = setup_strict_auth();
+    let until = env.ledger().sequence() + 10;
+    assert!(client.try_set_sale_price(&id, &50i128, &until).is_err());
+    assert_eq!(client.effective_price(&id), 100i128);
+
+    client.mock_all_auths().set_sale_price(&id, &50i128, &until);
+    assert_eq!(client.effective_price(&id), 50i128);
+}
+
+#[test]
+fn payment_and_lease_charge_sale_price_then_base_after_expiry() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_priced(&env, &creator, &client, "salepay", 1_000);
+    let until = env.ledger().sequence() + 10;
+    client.set_sale_price(&id, &400i128, &until);
+
+    // While the sale is active the base price no longer validates, for
+    // either a payment or a lease (Hour multiplier is 1).
+    let payer = Address::generate(&env);
+    assert_eq!(
+        client.try_record_payment(
+            &settler,
+            &String::from_str(&env, "salercpt1"),
+            &id,
+            &payer,
+            &1_000i128,
+            &String::from_str(&env, "saletx1"),
+        ),
+        Err(Ok(Error::PaymentAmountMismatch))
+    );
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "salercpt1"),
+        &id,
+        &payer,
+        &400i128,
+        &String::from_str(&env, "saletx1"),
+    );
+    assert_eq!(client.lease_price(&id, &LeaseTier::Hour), 400i128);
+    let holder = Address::generate(&env);
+    assert_eq!(
+        client.try_buy_lease(
+            &holder,
+            &id,
+            &LeaseTier::Hour,
+            &1_000i128,
+            &String::from_str(&env, "salelease1"),
+        ),
+        Err(Ok(Error::PaymentAmountMismatch))
+    );
+    client.buy_lease(
+        &holder,
+        &id,
+        &LeaseTier::Hour,
+        &400i128,
+        &String::from_str(&env, "salelease1"),
+    );
+
+    // At the expiry boundary both paths charge the base price again.
+    env.ledger().set_sequence_number(until);
+    assert_eq!(client.lease_price(&id, &LeaseTier::Hour), 1_000i128);
+    assert_eq!(
+        client.try_record_payment(
+            &settler,
+            &String::from_str(&env, "salercpt2"),
+            &id,
+            &payer,
+            &400i128,
+            &String::from_str(&env, "saletx2"),
+        ),
+        Err(Ok(Error::PaymentAmountMismatch))
+    );
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "salercpt2"),
+        &id,
+        &payer,
+        &1_000i128,
+        &String::from_str(&env, "saletx2"),
+    );
+}
 #[test]
 fn set_price_emits_structured_event() {
     let (env, creator, client) = setup();
@@ -12627,10 +12755,7 @@ fn get_many_validates_all_ids_before_bumping_ttl() {
     let events_before = env.events().all().len();
     let ids = Vec::from_array(&env, [id.clone(), String::from_str(&env, "bad!")]);
 
-    assert_eq!(
-        client.try_get_many(&ids),
-        Err(Ok(Error::InvalidResourceId))
-    );
+    assert_eq!(client.try_get_many(&ids), Err(Ok(Error::InvalidResourceId)));
     assert_eq!(resource_storage_ttl(&env, &contract, &id), ttl_before);
     assert_eq!(env.events().all().len(), events_before);
 }
@@ -12746,10 +12871,7 @@ fn payment_receipt_page_filters_by_buyer_and_resource_and_paginates() {
         1
     );
     assert_eq!(
-        client
-            .payment_receipt_page(&id, &buyer, &0, &0)
-            .items
-            .len(),
+        client.payment_receipt_page(&id, &buyer, &0, &0).items.len(),
         0
     );
 }

@@ -251,6 +251,8 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("register_batch", "creator"),
     ("set_price", "creator"),
     ("set_price_many", "creator"),
+    ("set_sale_price", "creator"),
+    ("effective_price", "—"),
     ("update_metadata", "creator"),
     ("update_metadata_at_revision", "creator"),
     ("update_metadata_many", "creator"),
@@ -547,6 +549,10 @@ pub const EVENT_SCHEMA: &[(&str, &str)] = &[
     (
         "setprice",
         "PriceUpdated { id, old_price, new_price, updater, revision }",
+    ),
+    (
+        "saleprc",
+        "SalePriceUpdated { id, base_price, sale_price, until_ledger, updater }",
     ),
     (
         "updmeta",
@@ -1350,6 +1356,32 @@ pub struct TransferWithTermsEvent {
     pub attestation_reset: bool,
 }
 
+/// A time-limited sale price for a resource (#1364). While the current
+/// ledger sequence is below `until_ledger`, payments and leases are priced
+/// at `price` instead of the resource's base `Resource::price`; at or after
+/// `until_ledger` the base price applies again. Stored separately from
+/// `Resource` so setting or expiring a sale never rewrites the base price.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct SalePrice {
+    /// Sale price in USDC base units ([`USDC_DECIMALS`] = 7).
+    pub price: i128,
+    /// First ledger at which the sale no longer applies (exclusive bound).
+    pub until_ledger: u32,
+}
+
+/// Structured payload published with the `saleprc` event when a creator sets
+/// a time-limited sale price via `set_sale_price`.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct SalePriceUpdated {
+    pub id: String,
+    pub base_price: i128,
+    pub sale_price: i128,
+    pub until_ledger: u32,
+    pub updater: Address,
+}
+
 #[contracttype(export = false)]
 #[derive(Clone)]
 pub enum DataKey {
@@ -1537,6 +1569,10 @@ pub enum DataKeyExt {
     TombstoneCount,
     /// Tombstone history entry at a 0-based position.
     Tombstone(u32),
+    /// Time-limited sale price for a resource (#1364), keyed by resource id.
+    /// Absent until the creator calls `set_sale_price`; an expired entry is
+    /// ignored by `effective_price` rather than deleted.
+    SalePrice(String),
 }
 
 /// Payload of every role grant/revoke event (`addverif`/`rmverif`,
@@ -2423,6 +2459,80 @@ impl VaultRegistry {
         }
 
         Ok(())
+    }
+
+    /// Set a time-limited sale price for a resource. Only the creator may
+    /// call this. The sale price replaces the base price for payment and
+    /// lease validation while the current ledger sequence is below
+    /// `until_ledger`; at or after `until_ledger` the base price applies
+    /// again (see `effective_price`). The base `Resource::price` is never
+    /// rewritten, so expiry needs no cleanup transaction.
+    ///
+    /// Rejects an invalid `price` (same rules as `set_price`) and an
+    /// `until_ledger` that is not in the future (`InvalidPrice`), since an
+    /// already-expired sale could never take effect. Calling again replaces
+    /// any previous sale. Emits `saleprc`.
+    pub fn set_sale_price(
+        env: Env,
+        id: String,
+        price: i128,
+        until_ledger: u32,
+    ) -> Result<(), Error> {
+        Self::require_not_paused(&env)?;
+        Self::validate_resource_id(&id)?;
+        Self::validate_price(&env, price)?;
+        if until_ledger <= env.ledger().sequence() {
+            return Err(Error::InvalidPrice);
+        }
+        let resource = Self::load(&env, &id)?;
+        resource.creator.require_auth();
+        Self::ensure_mutable(&resource)?;
+
+        let key = DataKeyExt::SalePrice(id.clone());
+        env.storage().persistent().set(
+            &key,
+            &SalePrice {
+                price,
+                until_ledger,
+            },
+        );
+        Self::bump_persistent(&env, &key);
+        env.events().publish(
+            (symbol_short!("saleprc"),),
+            SalePriceUpdated {
+                id,
+                base_price: resource.price,
+                sale_price: price,
+                until_ledger,
+                updater: resource.creator,
+            },
+        );
+        Ok(())
+    }
+
+    /// The price currently in effect for a resource: its sale price while a
+    /// sale set via `set_sale_price` is active (current ledger sequence
+    /// below `until_ledger`), otherwise its base price. Errors `NotFound`
+    /// for an unknown resource. Payment and lease validation charge exactly
+    /// this price.
+    pub fn effective_price(env: Env, id: String) -> Result<i128, Error> {
+        Self::validate_resource_id(&id)?;
+        let resource = Self::load(&env, &id)?;
+        Ok(Self::effective_price_for(&env, &resource))
+    }
+
+    /// `effective_price` for an already-loaded resource, shared by payment
+    /// and lease validation so every charge path agrees on the price.
+    fn effective_price_for(env: &Env, resource: &Resource) -> i128 {
+        let key = DataKeyExt::SalePrice(resource.id.clone());
+        match env
+            .storage()
+            .persistent()
+            .get::<DataKeyExt, SalePrice>(&key)
+        {
+            Some(sale) if env.ledger().sequence() < sale.until_ledger => sale.price,
+            _ => resource.price,
+        }
     }
 
     /// Update the metadata pointer for a small bounded set of owned resources
@@ -7460,7 +7570,7 @@ impl VaultRegistry {
     pub fn lease_price(env: Env, resource_id: String, tier: LeaseTier) -> Result<i128, Error> {
         Self::validate_resource_id(&resource_id)?;
         let resource = Self::load(&env, &resource_id)?;
-        Self::tier_price(resource.price, tier)
+        Self::tier_price(Self::effective_price_for(&env, &resource), tier)
     }
 
     /// Read-only quote for a lease: returns both price (in USDC stroops) and
@@ -7477,7 +7587,7 @@ impl VaultRegistry {
     ) -> Result<LeaseQuote, Error> {
         Self::validate_resource_id(&resource_id)?;
         let resource = Self::load(&env, &resource_id)?;
-        let price = Self::tier_price(resource.price, tier)?;
+        let price = Self::tier_price(Self::effective_price_for(&env, &resource), tier)?;
         let duration_ledgers = Self::tier_ledgers(tier);
 
         Ok(LeaseQuote {
@@ -7582,7 +7692,7 @@ impl VaultRegistry {
         if resource.state != ResourceState::Listed {
             return Err(Error::ResourceNotMutable);
         }
-        if amount != Self::tier_price(resource.price, tier)? {
+        if amount != Self::tier_price(Self::effective_price_for(&env, &resource), tier)? {
             return Err(Error::PaymentAmountMismatch);
         }
 
@@ -7615,7 +7725,7 @@ impl VaultRegistry {
         };
         env.storage().persistent().set(&key, &extended);
         Self::bump_persistent(&env, &key);
-        Self::update_lease_price_floor(&env, resource.price);
+        Self::update_lease_price_floor(&env, Self::effective_price_for(&env, &resource));
         env.events()
             .publish((symbol_short!("lease"), resource_id), extended.clone());
         Ok(extended)
@@ -7830,7 +7940,7 @@ impl VaultRegistry {
             return Err(Error::InvalidPaymentTransition);
         }
 
-        let renewal_price = Self::tier_price(resource.price, tier)?;
+        let renewal_price = Self::tier_price(Self::effective_price_for(&env, &resource), tier)?;
         if amount != renewal_price {
             return Err(Error::PaymentAmountMismatch);
         }
@@ -7844,7 +7954,7 @@ impl VaultRegistry {
 
         env.storage().persistent().set(&key, &lease);
         Self::bump_persistent(&env, &key);
-        Self::update_lease_price_floor(&env, resource.price);
+        Self::update_lease_price_floor(&env, Self::effective_price_for(&env, &resource));
         env.events()
             .publish((symbol_short!("leasernew"), resource_id), lease.clone());
         Ok(lease)
@@ -7886,7 +7996,8 @@ impl VaultRegistry {
         let renewable = is_active && resource_listed;
 
         // Calculate renewal price and duration
-        let renewal_price = Self::tier_price(resource.price, lease.tier)?;
+        let renewal_price =
+            Self::tier_price(Self::effective_price_for(&env, &resource), lease.tier)?;
         let renewal_duration = Self::tier_ledgers(lease.tier);
         let new_expiry_after_renewal = lease.expiry_ledger.saturating_add(renewal_duration);
 
@@ -8445,8 +8556,9 @@ impl VaultRegistry {
             return Err(Error::ResourceNotMutable);
         }
 
-        // Consistency guard: payment amount must match the resource's current price.
-        if amount != resource.price {
+        // Consistency guard: payment amount must match the resource's
+        // effective price (sale price while a sale is active, else base).
+        if amount != Self::effective_price_for(env, &resource) {
             return Err(Error::PaymentAmountMismatch);
         }
 
@@ -9585,7 +9697,7 @@ impl VaultRegistry {
         if resource.state != ResourceState::Listed {
             return Err(Error::ResourceNotMutable);
         }
-        if amount != Self::tier_price(resource.price, tier)? {
+        if amount != Self::tier_price(Self::effective_price_for(env, &resource), tier)? {
             return Err(Error::PaymentAmountMismatch);
         }
 
@@ -9637,7 +9749,7 @@ impl VaultRegistry {
         }
 
         // Track the resource price for the active-lease fee-config guard (#991).
-        Self::update_lease_price_floor(env, resource.price);
+        Self::update_lease_price_floor(env, Self::effective_price_for(env, &resource));
 
         env.events()
             .publish((symbol_short!("lease"), resource_id), lease.clone());
