@@ -1654,6 +1654,11 @@ export interface Client {
   lease_price: ({resource_id, tier}: {resource_id: string, tier: LeaseTier}, options?: MethodOptions) => Promise<AssembledTransaction<Result<i128>>>
 
   /**
+   * Construct and simulate a lease_tiers transaction. Returns canonical tiers with durations and multipliers.
+   */
+  lease_tiers: (options?: MethodOptions) => Promise<AssembledTransaction<Array<readonly [LeaseTier, u32, i128]>>>
+
+  /**
    * Construct and simulate a lease_quote transaction. Returns an `AssembledTransaction` object which will have a `result` field containing the result of the simulation. If this transaction changes contract state, you will need to call `signAndSend()` on the returned object.
    * Read-only quote for a lease: returns both price (in USDC stroops) and
    * duration (in ledgers) for the given tier on the specified resource.
@@ -3718,6 +3723,7 @@ export class Client extends ContractClient {
         get_payment: this.txFromJSON<Result<PaymentReceipt>>,
         is_verifier: this.txFromJSON<boolean>,
         lease_price: this.txFromJSON<Result<i128>>,
+        lease_tiers: this.txFromJSON<Array<readonly [LeaseTier, u32, i128]>>,
         lease_quote: this.txFromJSON<Result<LeaseQuote>>,
         list_by_tag: this.txFromJSON<Array<Resource>>,
         list_listed: this.txFromJSON<Array<Resource>>,

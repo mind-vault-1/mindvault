@@ -110,8 +110,27 @@ export function createRegistryClient(opts: RegistryClientOptions): Client {
     server: opts.server,
   });
   if (typeof (client as unknown as Record<string, unknown>).role_inventory_page !== "function") {
-    (client as unknown as Record<string, unknown>).role_inventory_page = (args: any, methodOptions: any) =>
-      (client as any).txFromJSON(JSON.stringify({ method: "role_inventory_page", ...args }));
+    (client as unknown as Record<string, unknown>).role_inventory_page = (
+      args: any,
+      _methodOptions: any,
+    ) => (client as any).txFromJSON(JSON.stringify({ method: "role_inventory_page", ...args }));
+  }
+  if (typeof (client as unknown as Record<string, unknown>).lease_tiers !== "function") {
+    (client as unknown as Record<string, unknown>).lease_tiers = () =>
+      (client as any).txFromJSON(JSON.stringify({ method: "lease_tiers" }));
+  }
+  if (
+    typeof (client as unknown as Record<string, unknown>).creator_resource_state_count !==
+    "function"
+  ) {
+    (client as unknown as Record<string, unknown>).creator_resource_state_count = (args: any) =>
+      (client as any).txFromJSON(
+        JSON.stringify({ method: "creator_resource_state_count", ...args }),
+      );
+  }
+  if (typeof (client as unknown as Record<string, unknown>).payment_receipt_page !== "function") {
+    (client as unknown as Record<string, unknown>).payment_receipt_page = (args: any) =>
+      (client as any).txFromJSON(JSON.stringify({ method: "payment_receipt_page", ...args }));
   }
   return client;
 }

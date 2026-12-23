@@ -10721,6 +10721,7 @@ fn storage_key_migration_covers_every_variant() {
             DataKey::NetworkId => "NetworkId",
             DataKey::PaymentReceipt(_) => "PaymentReceipt",
             DataKey::PaymentIndex(_, _) => "PaymentIndex",
+            DataKey::PaymentReceiptIds(_, _) => "PaymentReceiptIds",
             DataKey::PaymentTxHash(_) => "PaymentTxHash",
             DataKey::PaymentRecipient(_) => "PaymentRecipient",
             DataKey::RefundReceipt(_) => "RefundReceipt",
@@ -12627,10 +12628,7 @@ fn get_many_validates_all_ids_before_bumping_ttl() {
     let events_before = env.events().all().len();
     let ids = Vec::from_array(&env, [id.clone(), String::from_str(&env, "bad!")]);
 
-    assert_eq!(
-        client.try_get_many(&ids),
-        Err(Ok(Error::InvalidResourceId))
-    );
+    assert_eq!(client.try_get_many(&ids), Err(Ok(Error::InvalidResourceId)));
     assert_eq!(resource_storage_ttl(&env, &contract, &id), ttl_before);
     assert_eq!(env.events().all().len(), events_before);
 }
@@ -12746,12 +12744,20 @@ fn payment_receipt_page_filters_by_buyer_and_resource_and_paginates() {
         1
     );
     assert_eq!(
-        client
-            .payment_receipt_page(&id, &buyer, &0, &0)
-            .items
-            .len(),
+        client.payment_receipt_page(&id, &buyer, &0, &0).items.len(),
         0
     );
+}
+
+#[test]
+fn lease_tiers_exposes_canonical_durations_and_multipliers() {
+    let (env, _creator, _admin, _settler, client) = setup_with_settler();
+    let mut expected = Vec::new(&env);
+    expected.push_back((LeaseTier::Hour, LEASE_HOUR_LEDGERS, LEASE_HOUR_MULTIPLIER));
+    expected.push_back((LeaseTier::Day, LEASE_DAY_LEDGERS, LEASE_DAY_MULTIPLIER));
+    expected.push_back((LeaseTier::Week, LEASE_WEEK_LEDGERS, LEASE_WEEK_MULTIPLIER));
+
+    assert_eq!(client.lease_tiers(), expected);
 }
 
 #[test]

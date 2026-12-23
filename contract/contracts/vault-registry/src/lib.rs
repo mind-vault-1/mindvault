@@ -433,6 +433,7 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("get_lease_statuses", "—"),
     ("lease_is_active", "—"),
     ("lease_price", "—"),
+    ("lease_tiers", "—"),
     // ── TTL ───────────────────────────────────────────────────────────────
     ("extend_resource_ttl", "creator"),
     // ── Lease renewal ─────────────────────────────────────────────────────
@@ -3733,13 +3734,10 @@ impl VaultRegistry {
     }
 
     /// Number of resources currently owned by `creator` in `state`. The read
-    /// walks the creator's resource index; no storage is written and no event
-    /// is emitted, so rejected reads cannot change state.
-    pub fn creator_resource_state_count(
-        env: Env,
-        creator: Address,
-        state: ResourceState,
-    ) -> u32 {
+    /// walks the creator's resource index and, for tombstones, the retained
+    /// tombstone history because tombstoned ids are removed from that index.
+    /// No storage is written and no event is emitted.
+    pub fn creator_resource_state_count(env: Env, creator: Address, state: ResourceState) -> u32 {
         let ids = Self::creator_list(&env, &creator);
         let mut count = 0u32;
         for i in 0..ids.len() {
@@ -3751,6 +3749,25 @@ impl VaultRegistry {
             {
                 if resource.state == state {
                     count += 1;
+                }
+            }
+        }
+        if state == ResourceState::Tombstoned {
+            let total: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKeyExt::TombstoneCount)
+                .unwrap_or(0);
+            for i in 0..total {
+                let key = DataKeyExt::Tombstone(i);
+                if let Some(record) = env
+                    .storage()
+                    .persistent()
+                    .get::<DataKeyExt, TombstoneRecord>(&key)
+                {
+                    if record.creator == creator {
+                        count += 1;
+                    }
                 }
             }
         }
@@ -6446,7 +6463,11 @@ impl VaultRegistry {
         while i < total && items.len() < page_size {
             let receipt_id = ids.get(i).unwrap();
             let key = DataKey::PaymentReceipt(receipt_id);
-            if let Some(receipt) = env.storage().persistent().get::<DataKey, PaymentReceipt>(&key) {
+            if let Some(receipt) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, PaymentReceipt>(&key)
+            {
                 Self::bump_persistent(&env, &key);
                 items.push_back(receipt);
             }
@@ -7461,6 +7482,17 @@ impl VaultRegistry {
         Self::validate_resource_id(&resource_id)?;
         let resource = Self::load(&env, &resource_id)?;
         Self::tier_price(resource.price, tier)
+    }
+
+    /// Return the canonical lease tiers with their durations in ledgers and
+    /// price multipliers. The order is stable and follows the `LeaseTier`
+    /// discriminants: `Hour`, `Day`, then `Week`.
+    pub fn lease_tiers(env: Env) -> Vec<(LeaseTier, u32, i128)> {
+        let mut tiers = Vec::new(&env);
+        tiers.push_back((LeaseTier::Hour, LEASE_HOUR_LEDGERS, LEASE_HOUR_MULTIPLIER));
+        tiers.push_back((LeaseTier::Day, LEASE_DAY_LEDGERS, LEASE_DAY_MULTIPLIER));
+        tiers.push_back((LeaseTier::Week, LEASE_WEEK_LEDGERS, LEASE_WEEK_MULTIPLIER));
+        tiers
     }
 
     /// Read-only quote for a lease: returns both price (in USDC stroops) and
