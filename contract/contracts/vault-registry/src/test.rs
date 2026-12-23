@@ -3901,6 +3901,25 @@ fn set_tags_event_includes_prev_and_next() {
 }
 
 #[test]
+fn set_tags_emits_tags_event_with_id_and_new_tags() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "tagsevent");
+    let metadata = String::from_str(&env, "ipfs://m");
+
+    let initial_tags = tags(&env, &["old"]);
+    client.register(&creator, &id, &100i128, &metadata, &initial_tags);
+
+    let new_tags = tags(&env, &["alpha", "beta"]);
+    client.set_tags(&id, &new_tags);
+
+    let (emitted_id, emitted_tags): (String, Vec<String>) =
+        find_event(&env, &client.address, "tags").expect("tags event not emitted");
+
+    assert_eq!(emitted_id, id);
+    assert_eq!(emitted_tags, new_tags);
+}
+
+#[test]
 fn set_tags_event_supports_tag_removal() {
     let (env, creator, client) = setup();
     let id = String::from_str(&env, "removaltest");
