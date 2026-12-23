@@ -5,7 +5,7 @@ This PR fixes a real data-safety bug in the MindVault MCP state persistence path
 This change makes persisted state atomic, keeps secrets protected with `0600` permissions, and adds a regression test covering the failure case.
 
 ## What changed
-
+ 
 ### Safe atomic state writes
 
 - Added a helper in `mcp/src/stateBackup.ts` that writes to a same-directory temp file, then renames it over the destination.
