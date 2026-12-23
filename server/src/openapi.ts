@@ -144,6 +144,22 @@ export const openApiSpec = {
           createdAt: { type: "string", format: "date-time" },
         },
       },
+      LeasePricesResponse: {
+        type: "object",
+        properties: {
+          resourceId: { type: "string" },
+          prices: {
+            type: "object",
+            properties: {
+              hour: { type: "string", example: "0.5" },
+              day: { type: "string", example: "2.5" },
+              week: { type: "string", example: "10" },
+            },
+            required: ["hour", "day", "week"],
+          },
+        },
+        required: ["resourceId", "prices"],
+      },
       VerificationResult: {
         type: "object",
         properties: {
@@ -586,6 +602,34 @@ export const openApiSpec = {
             content: {
               "application/json": { schema: { $ref: "#/components/schemas/RateLimitError" } },
             },
+          },
+        },
+      },
+    },
+    "/resources/{id}/lease-prices": {
+      get: {
+        tags: ["Resources"],
+        summary: "Get hour, day and week lease prices for a resource",
+        operationId: "getResourceLeasePrices",
+        description:
+          "Quotes the on-chain `lease_price` for each lease tier and returns the prices as USDC decimal strings. Results are cached briefly.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": {
+            description: "Lease prices for the resource",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/LeasePricesResponse" },
+              },
+            },
+          },
+          "404": {
+            description: "Resource not found",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+          "502": {
+            description: "Failed to fetch lease prices from the registry",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
           },
         },
       },

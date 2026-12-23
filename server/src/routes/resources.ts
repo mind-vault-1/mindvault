@@ -38,17 +38,40 @@ import {
   NETWORK_PASSPHRASE,
   registryClient,
   registryKeypair,
+  getLeasePrice,
   setPrice,
   transferOwnership,
   buildRegisterTx,
   submitSignedTx,
 } from "../services/registryClient.js";
 import { parsePayerFromXPayment } from "../lib/parseXPayment.js";
+import { stroopsToUsdc } from "../utils/usdc.js";
+import { createTtlCache } from "../lib/ttlCache.js";
+import { LeaseTier } from "@mindvault/registry-client";
 
 const router: RouterType = Router();
 
 const DEFAULT_PAGE_LIMIT = 20;
 const MAX_PAGE_LIMIT = 100;
+
+// Brief cache for lease price quotes (#1378). Lease prices change only when a
+// resource's on-chain price changes, so a short TTL cuts repeated RPC calls on
+// busy resource pages while keeping quotes fresh within seconds.
+interface LeasePriceQuote {
+  resourceId: string;
+  prices: { hour: string; day: string; week: string };
+}
+
+const leasePricesCache = createTtlCache<LeasePriceQuote>({
+  defaultTtlMs: 30_000,
+  maxSize: 200,
+  cacheName: "lease_prices",
+});
+
+/** Test helper — clear the lease price cache between cases. */
+export function __resetLeasePricesCache(): void {
+  leasePricesCache.clear();
+}
 
 // POST /resources — publish a resource (authenticated)
 router.post(
@@ -190,6 +213,46 @@ router.get("/resources", async (req, res) => {
       accessUrl: `${config.BASE_URL}/resources/${r.id}`,
     })),
   );
+});
+
+// GET /resources/:id/lease-prices — hour, day and week lease prices (public)
+router.get("/resources/:id/lease-prices", async (req, res) => {
+  const id = req.params.id as string;
+  const cacheKey = `lease-prices:${id}`;
+  const cached = leasePricesCache.get(cacheKey);
+  if (cached) {
+    res.json(cached);
+    return;
+  }
+
+  try {
+    const [hour, day, week] = await Promise.all([
+      getLeasePrice(id, LeaseTier.Hour),
+      getLeasePrice(id, LeaseTier.Day),
+      getLeasePrice(id, LeaseTier.Week),
+    ]);
+
+    const quote: LeasePriceQuote = {
+      resourceId: id,
+      prices: {
+        hour: stroopsToUsdc(hour),
+        day: stroopsToUsdc(day),
+        week: stroopsToUsdc(week),
+      },
+    };
+    leasePricesCache.set(cacheKey, quote);
+    res.json(quote);
+  } catch (err) {
+    if ((err as { notFound?: boolean }).notFound) {
+      res.status(404).json({ error: "Resource not found" });
+      return;
+    }
+    getLogger().warn(
+      { event: "lease_prices_failed", resourceId: id, err },
+      "failed to fetch lease prices from registry",
+    );
+    res.status(502).json({ error: "Failed to fetch lease prices" });
+  }
 });
 
 // GET /resources/:id/meta — resource preview (public)
