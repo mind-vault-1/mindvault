@@ -9,7 +9,34 @@ const mocks = vi.hoisted(() => {
     info: vi.fn(),
     warn: vi.fn(),
   };
-  return { logger, saveResourceTags };
+  // In-memory stand-in for the ledger tracker file. `pollEvents` persists its
+  // cursor ledger to `server/last-processed-ledger.json`, so without this the
+  // pagination tests would read whatever a previous run (or a previous test in
+  // this file) left on disk and become order- and history-dependent.
+  const trackerFiles = new Map<string, string>();
+  return { logger, saveResourceTags, trackerFiles };
+});
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const isTracker = (path: unknown) => String(path).endsWith("last-processed-ledger.json");
+  return {
+    ...actual,
+    existsSync: (path: unknown) =>
+      isTracker(path) ? mocks.trackerFiles.has(String(path)) : actual.existsSync(path as never),
+    readFileSync: (path: unknown, ...rest: unknown[]) =>
+      isTracker(path)
+        ? (mocks.trackerFiles.get(String(path)) ?? "")
+        : (actual.readFileSync as (...args: unknown[]) => string)(path, ...rest),
+    writeFileSync: (path: unknown, data: unknown, ...rest: unknown[]) =>
+      isTracker(path)
+        ? void mocks.trackerFiles.set(String(path), String(data))
+        : (actual.writeFileSync as (...args: unknown[]) => void)(path, data, ...rest),
+    mkdirSync: (path: unknown, ...rest: unknown[]) =>
+      isTracker(path)
+        ? undefined
+        : (actual.mkdirSync as (...args: unknown[]) => void)(path, ...rest),
+  };
 });
 
 vi.mock("../db/client.js", () => ({
@@ -36,8 +63,13 @@ import {
   extractNextTags,
   handleSetTagsEvent,
   pollEvents,
+  LEDGER_TRACKER_PATH,
   type SorobanEvent,
 } from "./eventListener.js";
+
+function seedLastLedger(lastLedger: number): void {
+  mocks.trackerFiles.set(LEDGER_TRACKER_PATH, JSON.stringify({ lastLedger }));
+}
 
 function makeEvent(nextTags: string[] | null, id = "res-1"): SorobanEvent {
   return {
@@ -145,6 +177,14 @@ describe("settags event handling", () => {
 });
 
 describe("Soroban RPC event pagination gaps (#1209)", () => {
+  beforeEach(() => {
+    mocks.trackerFiles.clear();
+    mocks.logger.debug.mockClear();
+    mocks.logger.error.mockClear();
+    mocks.logger.info.mockClear();
+    mocks.logger.warn.mockClear();
+  });
+
   it("detects retention gaps when lastLedger is older than oldestLedger", () => {
     const gaps = detectEventPaginationGaps([], 100, { oldestLedger: 250, latestLedger: 500 });
     expect(gaps.hasRetentionGap).toBe(true);
@@ -173,6 +213,7 @@ describe("Soroban RPC event pagination gaps (#1209)", () => {
   });
 
   it("handles retention gap during pollEvents by logging actionable error and fast-forwarding", async () => {
+    seedLastLedger(100);
     const mockRpc = {
       getEvents: vi
         .fn()
@@ -200,6 +241,7 @@ describe("Soroban RPC event pagination gaps (#1209)", () => {
   });
 
   it("paginates using cursor when a full page of events is returned", async () => {
+    seedLastLedger(50);
     const firstBatch: SorobanEvent[] = Array.from({ length: 100 }, (_, i) => ({
       ...makeEvent(["tag"]),
       id: `evt-${i}`,

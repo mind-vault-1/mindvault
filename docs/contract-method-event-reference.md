@@ -12,7 +12,7 @@ the canonical list enforced by the contract tests. The generated Soroban spec
 carries method signatures but not event topics, so the two inputs are
 deliberately separate.
 
-**180 methods** and **49 event topics** as of last generation.
+**183 methods** and **49 event topics** as of last generation.
 
 ## Methods
 
@@ -164,6 +164,12 @@ of the binding's doc comment — read the generated file for the full contract.
 - **Arguments:** `{settler}: {settler: string}, options?: MethodOptions`
 - **Returns:** `AssembledTransaction<Result<void>>`
 - **Summary:** Grant the settler role to `settler`, authorizing `record_payment` and `settle_payment`.
+
+### `delist_many`
+
+- **Arguments:** `{creator, ids}: {creator: string, ids: Array<string>}, options?: MethodOptions`
+- **Returns:** `AssembledTransaction<Result<void>>`
+- **Summary:** Delist up to [`MAX_BATCH_DELIST`] resources owned by `creator` in one call, under a single creator authorization — the batch counterpart of [`VaultRegistry::delist`].
 
 ### `exists_many`
 
@@ -813,6 +819,12 @@ of the binding's doc comment — read the generated file for the full contract.
 - **Returns:** `AssembledTransaction<IdPage>`
 - **Summary:** `list_by_creator` with an id-based cursor.
 
+### `payment_receipt_page`
+
+- **Arguments:** `{resource_id, buyer, cursor, limit}: {resource_id: string, buyer: string, cursor: u32, limit: u32}, options?: MethodOptions`
+- **Returns:** `AssembledTransaction<Result<PaymentReceiptPage>>`
+- **Summary:** Return receipts for `(resource_id, buyer)` in recording order.
+
 ### `pending_admin_expiry`
 
 - **Arguments:** `options?: MethodOptions`
@@ -1046,6 +1058,12 @@ of the binding's doc comment — read the generated file for the full contract.
 - **Arguments:** `{id, metadata, expected_revision}: {id: string, metadata: string, expected_revision: u32}, options?: MethodOptions`
 - **Returns:** `AssembledTransaction<Result<void>>`
 - **Summary:** Compare-and-set variant of `update_metadata`: the write only happens when `expected_revision` equals the resource's current `get_revision`.
+
+### `creator_resource_state_count`
+
+- **Arguments:** `{creator, state}: {creator: string, state: ResourceState}, options?: MethodOptions`
+- **Returns:** `AssembledTransaction<u32>`
+- **Summary:** Number of resources currently owned by `creator` in `state`.
 
 ### `record_creator_refund_reason`
 

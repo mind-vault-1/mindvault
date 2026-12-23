@@ -85,11 +85,17 @@ Generated and checked-in artifacts:
 | ------------------------------------------------ | -------- | ----------------------------------------------------------------------------------------------------------------- |
 | `src/test.rs`                                    | yes      | Core suite: registration, catalog reads, ownership, tags, payments, roles, events, proptests, README drift guards |
 | `src/test/anchor_backoff.rs`                     | no       | Anchor attempt cap and retry back-off (#792)                                                                      |
+| `src/test/atomic_tag_replacement.rs`             | no       | Atomic tag-index replacement on `set_tags` (#1175)                                                                |
 | `src/test/auth_fixtures.rs`                      | yes      | Reusable `MockAuth` builders and accept/reject auth tests (#641)                                                  |
 | `src/test/core_catalog.rs`                       | no       | Split-out copy of core catalog tests (most also in `test.rs`)                                                     |
+| `src/test/creator_index_transfer.rs`             | yes      | Creator resource index stays correct across ownership transfers                                                   |
 | `src/test/creator_listed_count.rs`               | yes      | `creator_listed_count` (#681)                                                                                     |
 | `src/test/creator_page_filtered.rs`              | yes      | `list_by_creator_page_filtered` (#972)                                                                            |
 | `src/test/cursor_paging.rs`                      | no       | Stable cursors for the `list_*` family (#794)                                                                     |
+| `src/test/delist_many.rs`                        | yes      | `delist_many` batch delist for creators (#1369)                                                                   |
+| `src/test/event_indexing_guide.rs`               | yes      | Event payloads an indexer can rely on (see `contract-event-indexing.md`)                                          |
+| `src/test/fee_arithmetic_and_refund_reason.rs`   | no       | Fee rounding parity and refund reason hashes                                                                      |
+| `src/test/fee_split_preview.rs`                  | yes      | `preview_fee_split` fee/royalty arithmetic                                                                        |
 | `src/test/flag_details.rs`                       | yes      | `flag_details` / `is_flagged` moderation read (#820)                                                              |
 | `src/test/hardening_preflight.rs`                | no       | Boundary hardening (duplicates of `test.rs` tests)                                                                |
 | `src/test/leases.rs`                             | no       | Time-limited access leases (#803)                                                                                 |
@@ -103,39 +109,40 @@ Generated and checked-in artifacts:
 | `src/test/pause_scope_matrix.rs`                 | yes      | What the global pause covers (#1018)                                                                              |
 | `src/test/payment_idempotency.rs`                | yes      | Retry-safe `record_payment` (#823)                                                                                |
 | `src/test/payment_listing.rs`                    | no       | `record_payment` requires a listed resource (#791)                                                                |
+| `src/test/payment_ownership_binding.rs`          | no       | Payment receipts bind to the resource owner                                                                       |
 | `src/test/payment_pause_scope.rs`                | yes      | Payment pause scope (#1016)                                                                                       |
 | `src/test/payment_refund_royalty_987_988_993.rs` | yes      | Refund/settlement terminality, refund id validation, royalty opt-out (#987, #988, #993)                           |
 | `src/test/payments.rs`                           | no       | Escrow payment state (most also in `test.rs`)                                                                     |
 | `src/test/properties_events.rs`                  | no       | Pagination/tag property tests and event topic lengths (most also in `test.rs`)                                    |
 | `src/test/purchase_receipts.rs`                  | no       | Purchase receipt buyer normalization (most also in `test.rs`)                                                     |
 | `src/test/registry_export.rs`                    | no       | Bounded `export_page` (#1073)                                                                                     |
+| `src/test/registry_migration_compatibility.rs`   | yes      | Storage schema upgrade compatibility report                                                                       |
 | `src/test/schema_registry.rs`                    | no       | `registry_info` discovery metadata (duplicates of `test.rs` tests)                                                |
 | `src/test/simulation_mutation_validation.rs`     | yes      | Simulation vs. submitted mutation parity (#1017)                                                                  |
+| `src/test/stellar_address_validation.rs`         | no       | Address argument validation guards                                                                                |
+| `src/test/stellar_wave_1168_1169_1170_1177.rs`   | yes      | Tombstone history, stale-revision metadata writes, batch listing, expired-lease extension (#1168–#1170, #1177)    |
 | `src/test/stellar_wave_804_805_806_808.rs`       | yes      | Earnings estimate, verifier history, and related (#804–#808)                                                      |
 | `src/test/stellar_wave_970_971_975_976.rs`       | yes      | Listing revision counter and related (#970–#976)                                                                  |
 | `src/test/stellar_wave_977_978_979_980.rs`       | yes      | Tag-index repair idempotency, maintenance status (#977–#980)                                                      |
-| `src/test/stellar_wave_1168_1169_1170_1177.rs`   | yes      | Tombstone history, stale-revision metadata writes, batch listing, expired-lease extension (#1168–#1170, #1177)    |
 | `src/test/stellar_wave_981_982_983_984.rs`       | yes      | Admin recovery guards, role inventory (#981–#984)                                                                 |
 | `src/test/storage_footprint.rs`                  | yes      | Storage footprint report and budgets. See [`contract-storage-footprint.md`](contract-storage-footprint.md)        |
 | `src/test/tag_prefix_search.rs`                  | yes      | `search_by_tag_prefix` (#974)                                                                                     |
 | `src/test/tags.rs`                               | no       | Tag removal events and `set_tags` validation (most also in `test.rs`)                                             |
 | `src/test/tombstone_read.rs`                     | yes      | Read behaviour after tombstoning (#624)                                                                           |
-| `src/test/ttl_operator_lifecycle.rs`             | yes      | TTL refresh behaviour behind [`contract-ttl-lifecycle.md`](contract-ttl-lifecycle.md)                             |
+| `src/test/ttl_operator_lifecycle.rs`             | no       | TTL refresh behaviour behind [`contract-ttl-lifecycle.md`](contract-ttl-lifecycle.md)                             |
+| `src/test/verifier_key_history.rs`               | yes      | `verifier_key_history` paging (#1238)                                                                             |
+| `src/test/verifier_rotation_two_step.rs`         | yes      | Verifier key rotation two-step hand-off                                                                           |
 
 ### About the files that are not compiled
 
-As of this map, 16 files under `src/test/` have no `include!`. They fall into
+As of this map, 21 files under `src/test/` have no `include!`. They fall into
 two groups:
 
-- **Duplicates.** `hardening_preflight.rs`, `metadata_updates.rs` and
-  `schema_registry.rs` only repeat tests that already run from `test.rs`.
-  `core_catalog.rs`, `lifecycle_roles.rs`, `moderation_pause.rs`, `payments.rs`,
-  `properties_events.rs`, `purchase_receipts.rs` and `tags.rs` are mostly
-  duplicates, plus a few tests found nowhere else.
-- **Unique and never run.** `anchor_backoff.rs`, `cursor_paging.rs`,
-  `leases.rs`, `partial_refunds.rs`, `payment_listing.rs` and
-  `registry_export.rs` hold 48 tests that exist only in those files. They
-  currently give no CI protection.
+- **Duplicates.** `core_catalog`, `hardening_preflight`, `lifecycle_roles`, `metadata_updates`, `moderation_pause`, `payments`, `properties_events`, `purchase_receipts`, `schema_registry`, `tags` only repeat tests that
+  already run from `test.rs`, or are mostly duplicates with a few tests found
+  nowhere else.
+- **Unique and never run.** `anchor_backoff`, `atomic_tag_replacement`, `cursor_paging`, `fee_arithmetic_and_refund_reason`, `leases`, `partial_refunds`, `payment_listing`, `payment_ownership_binding`, `registry_export`, `stellar_address_validation`, `ttl_operator_lifecycle` hold tests that exist
+  only in those files. They currently give no CI protection.
 
 Wiring these in is follow-up work. It is not in scope for this map, and an
 uncompiled file may need fixes before it builds. When you include one, flip its

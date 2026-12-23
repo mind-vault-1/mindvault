@@ -27,3 +27,6 @@ packages/registry-client/bindings-tmp/
 .DS_Store
 .vercel
 .idea/
+
+# Runtime ledger cursor persisted by the registry event listener
+server/last-processed-ledger.json
