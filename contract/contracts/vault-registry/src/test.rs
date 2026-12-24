@@ -10840,6 +10840,11 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 49] {
         (DataKey::MetadataPointers(id.clone()), "MetadataPointers", 2),
         (DataKey::RecoveryAdmin, "RecoveryAdmin", 1),
         (DataKey::Revision(id.clone()), "Revision", 2),
+        (
+            DataKey::PaymentReceiptIds(id.clone(), who.clone()),
+            "PaymentReceiptIds",
+            3,
+        ),
     ]
 }
 
@@ -11025,6 +11030,7 @@ fn storage_key_migration_covers_every_variant() {
             DataKey::MetadataPointers(_) => "MetadataPointers",
             DataKey::RecoveryAdmin => "RecoveryAdmin",
             DataKey::Revision(_) => "Revision",
+            DataKey::PaymentReceiptIds(_, _) => "PaymentReceiptIds",
         };
         assert_eq!(
             matched, *name,
