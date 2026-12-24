@@ -1075,6 +1075,7 @@ apart, so update all three together.
 | `saleprc` | `SalePriceUpdated { id, base_price, sale_price, until_ledger, updater }` | `set_sale_price()` succeeds |
 | `updmeta`             | `MetadataUpdateEvent { id, old_metadata, new_metadata, revision }`                                   | `update_metadata()` succeeds                                                           |
 | `settags`             | `(prev_tags: Vec<String>, next_tags: Vec<String>)`                                                   | `set_tags()` succeeds                                                                  |
+| `tags`                | `(id: String, new_tags: Vec<String>)`                                                                | `set_tags()` succeeds                                                                  |
 | `setroyal`            | `(old_recipient: Option<Address>, new_recipient: Option<Address>)`                                   | `set_royalty_recipient()` succeeds                                                     |
 | `royopt` | `(creator: Address, previous: bool, opt_out: bool)` (topic carries resource id) | `set_royalty_opt_out()` succeeds with a changed value |
 | `transfer`            | `(previous_owner: Address, new_owner: Address)`                                                      | `transfer_ownership()` or `accept_transfer()` succeeds                                 |

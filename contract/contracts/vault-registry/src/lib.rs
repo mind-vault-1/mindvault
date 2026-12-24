@@ -586,6 +586,10 @@ pub const EVENT_SCHEMA: &[(&str, &str)] = &[
         "settags",
         "(prev_tags: Vec<String>, next_tags: Vec<String>)",
     ),
+    (
+        "tags",
+        "(id: String, new_tags: Vec<String>)",
+    ),
     ("setroyal", "(old_recipient: Option<Address>, new_recipient: Option<Address>)"),
     (
         "royopt",
@@ -2878,7 +2882,9 @@ impl VaultRegistry {
 
         // Emit event with both previous and next tags for indexer reconciliation
         env.events()
-            .publish((symbol_short!("settags"), id), (prev_tags, norm_tags));
+            .publish((symbol_short!("settags"), id.clone()), (prev_tags, norm_tags.clone()));
+        env.events()
+            .publish((symbol_short!("tags"),), (id, norm_tags));
         Ok(())
     }
 
