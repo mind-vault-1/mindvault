@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { publishLinkResource, publishFileResource } from "../api/resources.js";
+import { useFocusTrap } from "../hooks/useFocusTrap.js";
 
 interface Props {
   apiKey: string;
@@ -11,6 +12,7 @@ type PublishType = "link" | "file";
 type Step = "form" | "submitting" | "success" | "error";
 
 export function PublishModal({ apiKey, onClose, onPublished }: Props) {
+  useBodyScrollLock();
   const [publishType, setPublishType] = useState<PublishType>("link");
   const [step, setStep] = useState<Step>("form");
   const [errorMsg, setErrorMsg] = useState("");
@@ -187,10 +189,18 @@ export function PublishModal({ apiKey, onClose, onPublished }: Props) {
 }
 
 function Overlay({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
       <div
-        className="relative w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl dark:bg-gray-800"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Publish a Resource"
+        tabIndex={-1}
+        className="relative w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl outline-none dark:bg-gray-800"
         onClick={(e) => e.stopPropagation()}
       >
         <button

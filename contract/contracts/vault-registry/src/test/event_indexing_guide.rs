@@ -1,20 +1,17 @@
-// Documentation validation for #1258: `docs/contract-event-indexing.md` must
+// Documentation validation for #1258: `docs/contract-events.md` must
 // describe exactly the events this contract emits, with struct payloads that
 // match the struct definitions in lib.rs.
 
 fn event_guide_catalog() -> std::string::String {
     let guide = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../docs/contract-event-indexing.md"
+        "/../../../docs/contract-events.md"
     ))
-    .expect("docs/contract-event-indexing.md must be readable from the vault-registry crate");
+    .expect("docs/contract-events.md must be readable from the vault-registry crate");
     guide
         .split("## Event catalog")
         .nth(1)
         .expect("the guide must have an `## Event catalog` section")
-        .split("## Payload semantics")
-        .next()
-        .expect("`## Event catalog` must be followed by `## Payload semantics`")
         .to_string()
 }
 
@@ -54,23 +51,25 @@ fn event_indexing_guide_covers_every_event() {
     let rows = event_guide_rows(&catalog);
     let documented: std::vec::Vec<&str> = rows.iter().map(|(topic, _)| topic.as_str()).collect();
 
-    for (topic, _payload) in EVENT_SCHEMA {
-        assert!(
-            documented.contains(topic),
-            "EVENT_SCHEMA lists `{topic}` but docs/contract-event-indexing.md's catalog does not"
-        );
-    }
-    for topic in &documented {
-        assert!(
-            EVENT_SCHEMA.iter().any(|(t, _)| t == topic),
-            "docs/contract-event-indexing.md documents `{topic}`, which is not in EVENT_SCHEMA"
-        );
-    }
+    let lib = include_str!("../lib.rs");
+    let published: std::collections::BTreeSet<&str> = lib
+        .split(".publish(")
+        .skip(1)
+        .map(|call| {
+            let topics = call.trim_start().strip_prefix('(').unwrap().trim_start();
+            let symbol = topics
+                .strip_prefix("symbol_short!(\"")
+                .or_else(|| topics.strip_prefix("Symbol::new(&env, \""))
+                .expect("each publish must start with a literal event symbol");
+            symbol.split('"').next().unwrap()
+        })
+        .collect();
     assert_eq!(
-        documented.len(),
-        EVENT_SCHEMA.len(),
-        "each event must appear exactly once in the guide's catalog"
+        documented.iter().copied().collect::<std::collections::BTreeSet<_>>(),
+        published,
+        "the catalog must cover every publish site in lib.rs"
     );
+    assert_eq!(documented.len(), published.len(), "duplicate event topic");
 }
 
 #[test]
