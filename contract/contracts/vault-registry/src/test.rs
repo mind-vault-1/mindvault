@@ -1640,6 +1640,67 @@ fn new_owner_can_propose_and_cancel_new_transfer_after_acceptance() {
     assert_eq!(client.get(&id).creator, new_owner);
 }
 
+// ── get_pending_transfer read (#1347) ─────────────────────────────────────────
+
+/// A proposed transfer is readable: `get_pending_transfer` returns the
+/// target address while the proposal is outstanding, and `None` for an id
+/// with no proposal at all.
+#[test]
+fn get_pending_transfer_returns_target_while_proposed() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "pendread1");
+    let proposed = Address::generate(&env);
+    client.register(
+        &creator,
+        &id,
+        &100i128,
+        &String::from_str(&env, "ipfs://m"),
+        &empty_tags(&env),
+    );
+
+    assert_eq!(client.get_pending_transfer(&id), None);
+    client.propose_transfer(&id, &proposed);
+    assert_eq!(client.get_pending_transfer(&id), Some(proposed));
+}
+
+/// Once accepted, the pending entry is removed and the read returns `None`.
+#[test]
+fn get_pending_transfer_none_after_accept() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "pendread2");
+    let new_owner = Address::generate(&env);
+    client.register(
+        &creator,
+        &id,
+        &100i128,
+        &String::from_str(&env, "ipfs://m"),
+        &empty_tags(&env),
+    );
+    client.propose_transfer(&id, &new_owner);
+    client.accept_transfer(&id);
+
+    assert_eq!(client.get_pending_transfer(&id), None);
+}
+
+/// Once cancelled, the pending entry is removed and the read returns `None`.
+#[test]
+fn get_pending_transfer_none_after_cancel() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "pendread3");
+    let proposed = Address::generate(&env);
+    client.register(
+        &creator,
+        &id,
+        &100i128,
+        &String::from_str(&env, "ipfs://m"),
+        &empty_tags(&env),
+    );
+    client.propose_transfer(&id, &proposed);
+    client.cancel_transfer(&id);
+
+    assert_eq!(client.get_pending_transfer(&id), None);
+}
+
 #[test]
 fn set_listed_toggles_listing_state() {
     let (env, creator, client) = setup();
@@ -1698,6 +1759,19 @@ fn set_price_preserves_other_fields() {
     assert_eq!(resource.metadata, metadata);
     assert_eq!(resource.creator, creator);
     assert!(resource.listed);
+}
+
+/// `get_price` reads only the price field and errors `NotFound` for an
+/// unregistered id (#1349).
+#[test]
+fn get_price_returns_price_and_errors_when_missing() {
+    let (env, creator, client) = setup();
+    let id = register_priced(&env, &creator, &client, "priceread", 4_200);
+
+    assert_eq!(client.get_price(&id), 4_200i128);
+
+    let missing = String::from_str(&env, "pricemiss");
+    assert_eq!(client.try_get_price(&missing), Err(Ok(Error::NotFound)));
 }
 
 #[test]
@@ -6767,6 +6841,42 @@ fn verification_status_preserves_explicit_attestation_hash_algorithm() {
     assert_eq!(client.get_attestation_hash(&id), Some(hash_val));
 }
 
+#[test]
+fn verification_status_history_records_no_revocation_reason() {
+    let (env, creator, _admin, client) = setup_with_admin();
+    let id = register_default(&env, &creator, &client, "vresreason");
+    let verifier = Address::generate(&env);
+    client.add_verifier(&verifier);
+
+    client.set_verification_status(
+        &id,
+        &verifier,
+        &VerificationStatus::Verified,
+        &Some(String::from_str(&env, "hash-one")),
+    );
+    client.set_verification_status(&id, &verifier, &VerificationStatus::Rejected, &None);
+
+    let page = client.get_verifier_status_history(&verifier, &0, &20);
+    assert_eq!(page.items.len(), 2);
+
+    let first = page.items.get(0).unwrap();
+    assert_eq!(first.resource_id, id);
+    assert_eq!(first.old_status, VerificationStatus::Pending);
+    assert_eq!(first.new_status, VerificationStatus::Verified);
+    assert_eq!(
+        first.attestation_hash,
+        Some(String::from_str(&env, "sha256:hash-one"))
+    );
+    assert_eq!(first.revocation_reason_hash, None);
+
+    let second = page.items.get(1).unwrap();
+    assert_eq!(second.old_status, VerificationStatus::Verified);
+    assert_eq!(second.new_status, VerificationStatus::Rejected);
+    assert_eq!(second.attestation_hash, None);
+    // Current contract behavior: revocation reason is not captured.
+    assert_eq!(second.revocation_reason_hash, None);
+}
+
 // ─── Metadata freeze (#438) ────────────────────────────────────────────────
 
 /// `METHOD_SCHEMA` in lib.rs is the single source of truth for the contract's
@@ -8476,6 +8586,154 @@ fn settle_payment_twice_fails() {
 
     let res = client.try_settle_payment(&settler, &receipt_id);
     assert_eq!(res, Err(Ok(Error::InvalidPaymentTransition)));
+}
+
+// ── has_purchased read (#1348) ───────────────────────────────────────────────
+
+/// An escrowed (pending) receipt does not count as a purchase.
+#[test]
+fn has_purchased_false_while_payment_escrowed() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "haspend01");
+    let buyer = Address::generate(&env);
+
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "haspendr1"),
+        &id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "haspendx1"),
+    );
+
+    assert!(!client.has_purchased(&buyer, &id));
+    // A wallet that never paid for this resource has not purchased it.
+    assert!(!client.has_purchased(&Address::generate(&env), &id));
+}
+
+/// A settled receipt counts as a purchase.
+#[test]
+fn has_purchased_true_after_settlement() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "hasset01");
+    let buyer = Address::generate(&env);
+
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "hassetr1"),
+        &id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "hassetx1"),
+    );
+    client.settle_payment(&settler, &String::from_str(&env, "hassetr1"));
+
+    assert!(client.has_purchased(&buyer, &id));
+}
+
+/// A fully refunded receipt no longer counts as a purchase.
+#[test]
+fn has_purchased_false_after_full_refund() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "hasref01");
+    let buyer = Address::generate(&env);
+    let receipt_id = String::from_str(&env, "hasrefr1");
+
+    client.record_payment(
+        &settler,
+        &receipt_id,
+        &id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "hasrefx1"),
+    );
+    client.settle_payment(&settler, &receipt_id);
+    assert!(client.has_purchased(&buyer, &id));
+
+    client.record_creator_refund(
+        &creator,
+        &String::from_str(&env, "hasrefu1"),
+        &receipt_id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "hasrefx2"),
+    );
+
+    assert!(!client.has_purchased(&buyer, &id));
+}
+
+// ── resource_sales_count (#1350) ─────────────────────────────────────────────
+
+/// The counter starts at `0`, ignores escrowed receipts, and increments
+/// once per settlement. Unknown ids read as `0`.
+#[test]
+fn resource_sales_count_increments_on_settlement() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "salescnt1");
+    assert_eq!(client.resource_sales_count(&id), 0);
+    assert_eq!(
+        client.resource_sales_count(&String::from_str(&env, "salesnone")),
+        0
+    );
+
+    let first = String::from_str(&env, "salesrc01");
+    let second = String::from_str(&env, "salesrc02");
+    let payer = Address::generate(&env);
+
+    client.record_payment(
+        &settler,
+        &first,
+        &id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salestx01"),
+    );
+    assert_eq!(client.resource_sales_count(&id), 0);
+
+    client.settle_payment(&settler, &first);
+    assert_eq!(client.resource_sales_count(&id), 1);
+
+    client.record_payment(
+        &settler,
+        &second,
+        &id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salestx02"),
+    );
+    client.settle_payment(&settler, &second);
+    assert_eq!(client.resource_sales_count(&id), 2);
+}
+
+/// Refunds never decrement the counter: it measures gross settled sales.
+#[test]
+fn resource_sales_count_not_decremented_by_refund() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "salesref1");
+    let payer = Address::generate(&env);
+    let receipt_id = String::from_str(&env, "salesrr01");
+
+    client.record_payment(
+        &settler,
+        &receipt_id,
+        &id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salesrx01"),
+    );
+    client.settle_payment(&settler, &receipt_id);
+    assert_eq!(client.resource_sales_count(&id), 1);
+
+    client.record_creator_refund(
+        &creator,
+        &String::from_str(&env, "salesru01"),
+        &receipt_id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salesrx02"),
+    );
+
+    assert_eq!(client.resource_sales_count(&id), 1);
 }
 
 #[test]
@@ -10519,6 +10777,11 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 49] {
             "PaymentIndex",
             3,
         ),
+        (
+            DataKey::PaymentReceiptIds(id.clone(), who.clone()),
+            "PaymentReceiptIds",
+            3,
+        ),
         (DataKey::PaymentTxHash(id.clone()), "PaymentTxHash", 2),
         (DataKey::PaymentRecipient(id.clone()), "PaymentRecipient", 2),
         (DataKey::RefundReceipt(id.clone()), "RefundReceipt", 2),
@@ -10582,6 +10845,11 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 49] {
         (DataKey::MetadataPointers(id.clone()), "MetadataPointers", 2),
         (DataKey::RecoveryAdmin, "RecoveryAdmin", 1),
         (DataKey::Revision(id.clone()), "Revision", 2),
+        (
+            DataKey::PaymentReceiptIds(id.clone(), who.clone()),
+            "PaymentReceiptIds",
+            3,
+        ),
     ]
 }
 
@@ -10601,7 +10869,7 @@ fn storage_key_variant_ext(env: &Env, key: &DataKeyExt) -> Symbol {
 /// Every `DataKeyExt` variant, with the name and arity it must keep across
 /// upgrades. Adding a variant means adding a row here — the exhaustive match in
 /// `storage_key_migration_covers_every_ext_variant` will not compile until you do.
-fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32); 22] {
+fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32); 24] {
     let id = String::from_str(env, "migkey");
     let who = Address::generate(env);
     [
@@ -10667,6 +10935,12 @@ fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32);
         ),
         (DataKeyExt::TombstoneCount, "TombstoneCount", 1),
         (DataKeyExt::Tombstone(0), "Tombstone", 2),
+        (
+            DataKeyExt::ResourceLeaseIndex(id.clone()),
+            "ResourceLeaseIndex",
+            2,
+        ),
+        (DataKeyExt::LeaseConfig, "LeaseConfig", 1),
     ]
 }
 
@@ -10727,6 +11001,7 @@ fn storage_key_migration_covers_every_variant() {
             DataKey::PaymentReceipt(_) => "PaymentReceipt",
             DataKey::PaymentReceiptIds(_, _) => "PaymentReceiptIds",
             DataKey::PaymentIndex(_, _) => "PaymentIndex",
+            DataKey::PaymentReceiptIds(_, _) => "PaymentReceiptIds",
             DataKey::PaymentTxHash(_) => "PaymentTxHash",
             DataKey::PaymentRecipient(_) => "PaymentRecipient",
             DataKey::RefundReceipt(_) => "RefundReceipt",
@@ -10761,6 +11036,7 @@ fn storage_key_migration_covers_every_variant() {
             DataKey::MetadataPointers(_) => "MetadataPointers",
             DataKey::RecoveryAdmin => "RecoveryAdmin",
             DataKey::Revision(_) => "Revision",
+            DataKey::PaymentReceiptIds(_, _) => "PaymentReceiptIds",
         };
         assert_eq!(
             matched, *name,
@@ -10796,7 +11072,7 @@ fn storage_key_migration_covers_every_ext_variant() {
     let contract = storage_key_wire_contract_ext(&env);
     assert_eq!(
         contract.len(),
-        22,
+        24,
         "storage_key_wire_contract_ext must list every DataKeyExt variant"
     );
 
@@ -10824,6 +11100,8 @@ fn storage_key_migration_covers_every_ext_variant() {
             DataKeyExt::MetadataSchemaId(_) => "MetadataSchemaId",
             DataKeyExt::TombstoneCount => "TombstoneCount",
             DataKeyExt::Tombstone(_) => "Tombstone",
+            DataKeyExt::ResourceLeaseIndex(_) => "ResourceLeaseIndex",
+            DataKeyExt::LeaseConfig => "LeaseConfig",
         };
         assert_eq!(
             matched, *name,
@@ -12658,8 +12936,8 @@ fn creator_resource_state_count_tracks_lifecycle() {
         client.creator_resource_state_count(&creator, &ResourceState::Delisted),
         1
     );
-    // Tombstoning removes the resource from the creator's index (and from
-    // `creator_resource_count`), so it is no longer counted by a state walk.
+    // Tombstoning removes the resource from the creator index, so the
+    // index walk cannot see it and the Tombstoned count stays 0.
     assert_eq!(
         client.creator_resource_state_count(&creator, &ResourceState::Tombstoned),
         0
@@ -12838,4 +13116,4 @@ include!("test/pause_scope_matrix.rs");
 include!("test/fee_split_preview.rs");
 include!("test/payment_refund_royalty_987_988_993.rs");
 include!("test/stellar_wave_1168_1169_1170_1177.rs");
-include!("test/delist_many.rs");
+include!("test/stellar_wave_1351_1352_1354.rs");

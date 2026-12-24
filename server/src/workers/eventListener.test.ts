@@ -1,5 +1,8 @@
 import { xdr } from "@stellar/stellar-sdk";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { existsSync, unlinkSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => {
   const saveResourceTags = vi.fn();
@@ -9,35 +12,21 @@ const mocks = vi.hoisted(() => {
     info: vi.fn(),
     warn: vi.fn(),
   };
-  // In-memory stand-in for the ledger tracker file. `pollEvents` persists its
-  // cursor ledger to `server/last-processed-ledger.json`, so without this the
-  // pagination tests would read whatever a previous run (or a previous test in
-  // this file) left on disk and become order- and history-dependent.
-  const trackerFiles = new Map<string, string>();
-  return { logger, saveResourceTags, trackerFiles };
+  const fsState = { ledger: null as string | null };
+  return { fsState, logger, saveResourceTags };
 });
 
-vi.mock("node:fs", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs")>();
-  const isTracker = (path: unknown) => String(path).endsWith("last-processed-ledger.json");
-  return {
-    ...actual,
-    existsSync: (path: unknown) =>
-      isTracker(path) ? mocks.trackerFiles.has(String(path)) : actual.existsSync(path as never),
-    readFileSync: (path: unknown, ...rest: unknown[]) =>
-      isTracker(path)
-        ? (mocks.trackerFiles.get(String(path)) ?? "")
-        : (actual.readFileSync as (...args: unknown[]) => string)(path, ...rest),
-    writeFileSync: (path: unknown, data: unknown, ...rest: unknown[]) =>
-      isTracker(path)
-        ? void mocks.trackerFiles.set(String(path), String(data))
-        : (actual.writeFileSync as (...args: unknown[]) => void)(path, data, ...rest),
-    mkdirSync: (path: unknown, ...rest: unknown[]) =>
-      isTracker(path)
-        ? undefined
-        : (actual.mkdirSync as (...args: unknown[]) => void)(path, ...rest),
-  };
-});
+vi.mock("node:fs", () => ({
+  existsSync: vi.fn(() => mocks.fsState.ledger !== null),
+  readFileSync: vi.fn(() => {
+    if (mocks.fsState.ledger === null) throw new Error("ENOENT");
+    return mocks.fsState.ledger;
+  }),
+  writeFileSync: vi.fn((_path: string, data: string) => {
+    mocks.fsState.ledger = data;
+  }),
+  mkdirSync: vi.fn(),
+}));
 
 vi.mock("../db/client.js", () => ({
   db: { select: vi.fn(), update: vi.fn() },
@@ -113,6 +102,7 @@ function makeXdrEvent(): SorobanEvent {
 
 describe("settags event handling", () => {
   beforeEach(() => {
+    mocks.fsState.ledger = null;
     mocks.saveResourceTags.mockReset();
     mocks.saveResourceTags.mockResolvedValue(true);
     mocks.logger.debug.mockClear();
@@ -178,11 +168,7 @@ describe("settags event handling", () => {
 
 describe("Soroban RPC event pagination gaps (#1209)", () => {
   beforeEach(() => {
-    mocks.trackerFiles.clear();
-    mocks.logger.debug.mockClear();
-    mocks.logger.error.mockClear();
-    mocks.logger.info.mockClear();
-    mocks.logger.warn.mockClear();
+    mocks.fsState.ledger = JSON.stringify({ lastLedger: 50 });
   });
 
   it("detects retention gaps when lastLedger is older than oldestLedger", () => {
@@ -212,8 +198,18 @@ describe("Soroban RPC event pagination gaps (#1209)", () => {
     expect(gaps.eventsCount).toBe(50);
   });
 
+  const trackerPath = join(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "..",
+    "last-processed-ledger.json",
+  );
+  afterEach(() => {
+    if (existsSync(trackerPath)) unlinkSync(trackerPath);
+  });
+
   it("handles retention gap during pollEvents by logging actionable error and fast-forwarding", async () => {
-    seedLastLedger(100);
+    writeFileSync(trackerPath, JSON.stringify({ lastLedger: 10 }));
     const mockRpc = {
       getEvents: vi
         .fn()
@@ -241,7 +237,7 @@ describe("Soroban RPC event pagination gaps (#1209)", () => {
   });
 
   it("paginates using cursor when a full page of events is returned", async () => {
-    seedLastLedger(50);
+    writeFileSync(trackerPath, JSON.stringify({ lastLedger: 100 }));
     const firstBatch: SorobanEvent[] = Array.from({ length: 100 }, (_, i) => ({
       ...makeEvent(["tag"]),
       id: `evt-${i}`,

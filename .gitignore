@@ -28,5 +28,5 @@ packages/registry-client/bindings-tmp/
 .vercel
 .idea/
 
-# Runtime ledger cursor persisted by the registry event listener
-server/last-processed-ledger.json
+# Local PR draft notes
+PR_DESCRIPTION.md
