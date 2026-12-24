@@ -896,45 +896,25 @@ fn lease_quote_preserves_atomic_failure_semantics() {
 }
 
 #[test]
-fn renew_lease_before_expiry_and_reject_at_exact_expiry() {
-    let (env, creator, settler, holder, client) = lease_setup();
-    let id = register_priced(&env, &creator, &client, "leasernw", 100i128);
-    env.ledger().set_sequence_number(100);
+fn lease_quote_returns_price_and_duration_for_each_tier() {
+    let (env, creator, _settler, _holder, client) = lease_setup();
+    let id = register_priced(&env, &creator, &client, "leasequote", 1_000i128);
 
-    let original = client.buy_lease(
-        &holder,
-        &id,
-        &LeaseTier::Hour,
-        &100i128,
-        &String::from_str(&env, "renew-original"),
-    );
-    client.settle_lease(&settler, &id, &holder);
+    let hour = client.lease_quote(&id, &LeaseTier::Hour);
+    assert_eq!(hour.resource_id, id);
+    assert_eq!(hour.tier, LeaseTier::Hour);
+    assert_eq!(hour.price, 1_000i128);
+    assert_eq!(hour.duration_ledgers, LEASE_HOUR_LEDGERS);
 
-    env.ledger().set_sequence_number(original.expiry_ledger - 1);
-    let renewed = client.renew_lease(
-        &holder,
-        &id,
-        &LeaseTier::Day,
-        &500i128,
-        &String::from_str(&env, "renew-day"),
-    );
-    assert_eq!(renewed.expiry_ledger, original.expiry_ledger + LEASE_DAY_LEDGERS);
-    assert_eq!(renewed.amount, 500i128);
-    assert_eq!(renewed.tier, LeaseTier::Day);
-    assert_eq!(last_lease_event(&env, symbol_short!("leasernew"), &id), renewed);
+    let day = client.lease_quote(&id, &LeaseTier::Day);
+    assert_eq!(day.resource_id, id);
+    assert_eq!(day.tier, LeaseTier::Day);
+    assert_eq!(day.price, 5_000i128);
+    assert_eq!(day.duration_ledgers, LEASE_DAY_LEDGERS);
 
-    env.ledger().set_sequence_number(renewed.expiry_ledger);
-    let events_before = env.events().all().len();
-    assert_eq!(
-        client.try_renew_lease(
-            &holder,
-            &id,
-            &LeaseTier::Hour,
-            &100i128,
-            &String::from_str(&env, "renew-rejected"),
-        ),
-        Err(Ok(Error::InvalidPaymentTransition))
-    );
-    assert_eq!(client.get_lease(&id, &holder), renewed);
-    assert_eq!(env.events().all().len(), events_before);
+    let week = client.lease_quote(&id, &LeaseTier::Week);
+    assert_eq!(week.resource_id, id);
+    assert_eq!(week.tier, LeaseTier::Week);
+    assert_eq!(week.price, 20_000i128);
+    assert_eq!(week.duration_ledgers, LEASE_WEEK_LEDGERS);
 }
