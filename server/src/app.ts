@@ -3,7 +3,7 @@ import compression from "compression";
 import { config } from "./config.js";
 import { corsMiddleware } from "./cors.js";
 import { securityHeaders } from "./middleware/security.js";
-import { getLogger } from "./lib/logger.js";
+import { getLogger, getRequestId } from "./lib/logger.js";
 import { requestContextMiddleware } from "./middleware/requestContext.js";
 import { inFlightMiddleware } from "./middleware/inFlight.js";
 import { requestTimeout } from "./middleware/timeout.js";
@@ -48,7 +48,11 @@ export function createApp(): Express {
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
     getLogger().error({ err, event: "unhandled_error" }, "unhandled error");
     captureServerException(err);
-    res.status(500).json({ error: "Internal server error" });
+    const requestId = getRequestId();
+    res.status(500).json({
+      error: "Internal server error",
+      ...(requestId ? { requestId } : {}),
+    });
   });
 
   return app;
