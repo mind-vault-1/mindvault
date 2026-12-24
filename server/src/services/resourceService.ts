@@ -1,6 +1,6 @@
-import { eq, and, desc } from "drizzle-orm";
+import { eq, and, desc, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { resources, publishers, verifications } from "../db/schema.js";
+import { resources, publishers, verifications, payments } from "../db/schema.js";
 import { uploadFile, deleteFile } from "../storage/supabaseStorage.js";
 import { hashFileResource, hashLinkResource } from "../utils/crypto.js";
 import { createTtlCache } from "../lib/ttlCache.js";
@@ -11,6 +11,7 @@ import { normalizeCatalogSearchTerm } from "../utils/catalogSearch.js";
 // hit far more often than resources change, so a small TTL cuts repeated DB
 // work while keeping newly published/delisted items fresh within seconds.
 const CATALOG_KEY = "catalog";
+const PURCHASE_COUNTS_KEY = "purchase_counts";
 const metaKey = (id: string) => `meta:${id}`;
 const readCache = createTtlCache<unknown>({
   defaultTtlMs: config.CATALOG_CACHE_TTL_MS,
@@ -30,8 +31,9 @@ const pageCache = createTtlCache<unknown>({
 // Drop cached reads affected by a write. The catalog (the listed set) and every
 // per-filter response are invalidated, since any write can change any filtered
 // view; the specific resource's preview is dropped too when known.
-function invalidateReads(resourceId?: string): void {
+export function invalidateReads(resourceId?: string): void {
   readCache.delete(CATALOG_KEY);
+  readCache.delete(PURCHASE_COUNTS_KEY);
   pageCache.clear();
   if (resourceId) readCache.delete(metaKey(resourceId));
 }
@@ -145,7 +147,7 @@ export async function saveResourceTags(id: string, tags: string[]): Promise<bool
   return true;
 }
 
-export type CatalogSort = "newest" | "price_asc" | "price_desc" | "title";
+export type CatalogSort = "newest" | "price_asc" | "price_desc" | "title" | "popular";
 
 export type CatalogListFilters = {
   verificationStatus?: "verified" | "pending" | "rejected";
@@ -169,10 +171,9 @@ export type CatalogPage<T> = {
 
 const CATALOG_DEFAULT_LIMIT = 20;
 
-function sortRows<T extends { price: string; title: string; createdAt: Date | string }>(
-  rows: T[],
-  sort: CatalogSort,
-): T[] {
+export function sortCatalogRows<
+  T extends { id: string; price: string; title: string; createdAt: Date | string },
+>(rows: T[], sort: CatalogSort, purchaseCounts?: Map<string, number>): T[] {
   // "newest" is the default — handled by ORDER BY created_at DESC in queryCatalog (#287).
   if (sort === "newest" || !sort) return rows;
 
@@ -186,6 +187,9 @@ function sortRows<T extends { price: string; title: string; createdAt: Date | st
       break;
     case "title":
       sorted.sort((a, b) => a.title.localeCompare(b.title));
+      break;
+    case "popular":
+      sorted.sort((a, b) => (purchaseCounts?.get(b.id) ?? 0) - (purchaseCounts?.get(a.id) ?? 0));
       break;
   }
   return sorted;
@@ -261,6 +265,27 @@ async function getCachedCatalogRows(): Promise<Awaited<ReturnType<typeof queryCa
   const rows = await queryCatalog();
   readCache.set(CATALOG_KEY, rows);
   return rows;
+}
+
+async function queryPurchaseCounts(): Promise<Map<string, number>> {
+  const rows = await db
+    .select({
+      resourceId: payments.resourceId,
+      total: sql<number>`count(*)::int`,
+    })
+    .from(payments)
+    .groupBy(payments.resourceId);
+  return new Map(rows.map((row) => [row.resourceId, Number(row.total)]));
+}
+
+async function getCachedPurchaseCounts(): Promise<Map<string, number>> {
+  const cached = readCache.get(PURCHASE_COUNTS_KEY);
+  if (cached !== undefined) {
+    return cached as Map<string, number>;
+  }
+  const counts = await queryPurchaseCounts();
+  readCache.set(PURCHASE_COUNTS_KEY, counts);
+  return counts;
 }
 
 export function applyCatalogFilters<
@@ -362,14 +387,21 @@ export async function listCatalog(
 
   const rows = await getCachedCatalogRows();
   const filtered = applyCatalogFilters(rows, filters);
+  const purchaseCounts = filters?.sort === "popular" ? await getCachedPurchaseCounts() : undefined;
 
   const result = ((): Awaited<ReturnType<typeof queryCatalog>> => {
     if (!filters) return filtered;
-    const sorted = filters.sort ? sortRows(filtered, filters.sort) : filtered;
-    if (filters.limit === undefined && filters.offset === undefined) return sorted;
+    const sorted = filters.sort
+      ? sortCatalogRows(filtered, filters.sort, purchaseCounts)
+      : filtered;
+    const withCounts =
+      purchaseCounts !== undefined
+        ? sorted.map((row) => ({ ...row, purchaseCount: purchaseCounts.get(row.id) ?? 0 }))
+        : sorted;
+    if (filters.limit === undefined && filters.offset === undefined) return withCounts;
     const offset = filters.offset ?? 0;
     const limit = filters.limit ?? CATALOG_DEFAULT_LIMIT;
-    return sorted.slice(offset, offset + limit);
+    return withCounts.slice(offset, offset + limit);
   })();
 
   pageCache.set(cacheKey, result);

@@ -216,7 +216,7 @@ describe("catalog sort options", () => {
   it("rejects an unknown sort with the accepted values", () => {
     const parsed = parseCatalogFilters({ sort: "cheapest" });
     expect(parsed.ok).toBe(false);
-    if (!parsed.ok) expect(parsed.error).toContain("newest, price_asc, price_desc, title");
+    if (!parsed.ok) expect(parsed.error).toContain("newest, price_asc, price_desc, title, popular");
   });
 
   it("forwards sort to GET /resources", () => {
@@ -243,6 +243,25 @@ describe("catalog sort options", () => {
   it("leaves the server order alone when timestamps are missing", () => {
     const untimed = rows.map(({ createdAt: _createdAt, ...rest }) => rest);
     expect(applyCatalogSort(untimed, "newest").map((r) => r.id)).toEqual(["b", "a", "c"]);
+  });
+
+  it("orders by purchase count descending when every row carries a count", () => {
+    const popular = [
+      { id: "a", purchaseCount: 1 },
+      { id: "b", purchaseCount: 5 },
+      { id: "c", purchaseCount: 0 },
+    ];
+    expect(applyCatalogSort(popular, "popular").map((r) => r.id)).toEqual(["b", "a", "c"]);
+
+    const snakeCase = popular.map(({ id, purchaseCount }) => ({
+      id,
+      purchase_count: purchaseCount,
+    }));
+    expect(applyCatalogSort(snakeCase, "popular").map((r) => r.id)).toEqual(["b", "a", "c"]);
+  });
+
+  it("leaves the server order alone when purchase counts are missing", () => {
+    expect(applyCatalogSort(rows, "popular").map((r) => r.id)).toEqual(["b", "a", "c"]);
   });
 
   it("returns the input untouched when no sort is requested", () => {

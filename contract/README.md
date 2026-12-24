@@ -961,6 +961,7 @@ See the [contract error code reference](../docs/contract-error-codes.md) for the
 | `66` | `RefundReasonHashTooLong` | `reason_hash` in `record_refund` exceeds `MAX_REFUND_REASON_HASH_LEN` (64 bytes). |
 | `67` | `InvalidAddress` | An address-typed argument is the registry contract itself; privileged, recipient, and owner targets must be external Stellar addresses. |
 | `68` | `StaleRevision` | `update_metadata_at_revision` was called with an `expected_revision` that differs from the resource's current `get_revision`; nothing is written. |
+| `69` | `InvalidExpiryLedger` | `set_expiry_ledger` was called with a ledger in the past (before the current ledger sequence). |
 
 #### Error budget
 

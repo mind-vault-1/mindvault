@@ -162,6 +162,7 @@ describe("generated bindings (drift guard)", () => {
     66: "RefundReasonHashTooLong",
     67: "InvalidAddress",
     68: "StaleRevision",
+    69: "InvalidExpiryLedger",
   };
   // The full set of contract methods consumers call, mirroring the contract's
   // METHOD_SCHEMA. Adding, removing or renaming a contract function changes

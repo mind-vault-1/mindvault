@@ -217,9 +217,9 @@ pub const REGISTRY_NAME: &str = "mindvault-vault-registry";
 /// `Resource` struct's fields would require callers to change how they decode
 /// it (e.g. the tags field added in schema version 2, dispute_flag added in
 /// schema version 4, metadata_frozen_at added in schema version 6).
-pub const RESOURCE_SCHEMA_VERSION: u32 = 7;
+pub const RESOURCE_SCHEMA_VERSION: u32 = 8;
 /// The simulated prior schema that can be upgraded in place by this build.
-pub const PREVIOUS_RESOURCE_SCHEMA_VERSION: u32 = 6;
+pub const PREVIOUS_RESOURCE_SCHEMA_VERSION: u32 = 7;
 
 /// Version of the role-administration capability surface exposed through
 /// [`VaultRegistry::registry_info`]. Bump whenever optional role-related
@@ -282,6 +282,8 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("set_royalty_recipient", "creator"),
     ("set_royalty_opt_out", "creator"),
     ("get_royalty_opt_out", "—"),
+    ("set_expiry_ledger", "creator"),
+    ("get_expiry_ledger", "—"),
     ("set_listed", "creator"),
     ("set_listed_many", "creator"),
     ("delist", "creator"),
@@ -552,6 +554,7 @@ pub const ERROR_SCHEMA: &[(u32, &str, &str)] = &[
     (66, "RefundReasonHashTooLong", "`reason_hash` supplied to `record_refund` exceeds `MAX_REFUND_REASON_HASH_LEN` (64 bytes)."),
     (67, "InvalidAddress", "An address-typed argument is the registry contract itself; privileged, recipient, and owner targets must be external Stellar addresses."),
     (68, "StaleRevision", "`update_metadata_at_revision` was called with an `expected_revision` that differs from the resource's current `get_revision`; nothing is written."),
+    (69, "InvalidExpiryLedger", "`set_expiry_ledger` was called with a ledger in the past (before the current ledger sequence)."),
 ];
 
 /// Canonical list of every event topic this contract emits, paired with a
@@ -1287,6 +1290,10 @@ pub enum DataKey {
     /// between owners on transfer, so it is the per-creator view of
     /// `listed_count` in the same way `CreatorCount` is of `count`.
     CreatorListedCount(Address),
+    /// Number of `creator`'s resources currently in the `Tombstoned` state.
+    /// Incremented by `tombstone_resource` after the resource is removed from
+    /// the creator index; used by `creator_resource_state_count`.
+    CreatorTombstoneCount(Address),
     /// Optional 32-byte memo hash recorded at registration through
     /// `register_with_memo`, for example the `MEMO_HASH` of the transaction
     /// that announced or paid for the registration. Written once and never
@@ -1996,6 +2003,8 @@ pub enum Error {
     /// `update_metadata_at_revision` was called with an `expected_revision`
     /// that no longer matches the resource's listing revision.
     StaleRevision = 68,
+    /// A supplied expiry ledger is in the past or otherwise invalid.
+    InvalidExpiryLedger = 69,
 }
 
 #[contract]
@@ -3446,6 +3455,13 @@ impl VaultRegistry {
         let owned = Self::creator_count(&env, &resource.creator);
         Self::set_creator_count(&env, &resource.creator, owned.saturating_sub(1));
 
+        // Track per-creator tombstone count so `creator_resource_state_count`
+        // can return the correct value for `ResourceState::Tombstoned`.
+        let tc_key = DataKey::CreatorTombstoneCount(resource.creator.clone());
+        let tc: u32 = env.storage().persistent().get(&tc_key).unwrap_or(0);
+        env.storage().persistent().set(&tc_key, &tc.saturating_add(1));
+        Self::bump_persistent(&env, &tc_key);
+
         env.storage()
             .persistent()
             .remove(&DataKey::PendingTransfer(id.clone()));
@@ -3659,6 +3675,7 @@ impl VaultRegistry {
     /// - Resources are ordered by registration sequence.
     /// - `limit` is capped at `20`.
     /// - Delisted resources are skipped; relisted resources will reappear.
+    /// - Expired resources (`expires_at_ledger` reached) are excluded (#1370).
     /// - Returns an empty `Vec` if no listed resources fall in range.
     pub fn list_listed(env: Env, start: u32, limit: u32) -> Vec<Resource> {
         let total: u32 = env.storage().instance().get(&DataKey::Count).unwrap_or(0);
@@ -3676,7 +3693,9 @@ impl VaultRegistry {
                     .get::<DataKey, Resource>(&res_key)
                 {
                     Self::bump_persistent(&env, &res_key);
-                    if resource.state == ResourceState::Listed {
+                    if resource.state == ResourceState::Listed
+                        && !Self::is_resource_expired(&env, &resource)
+                    {
                         result.push_back(resource);
                     }
                 }
@@ -3993,9 +4012,11 @@ impl VaultRegistry {
     /// `list_listed` with next-cursor metadata: `cursor` and `next_cursor`
     /// are global catalog indexes (same domain as `list_page`), so a page
     /// boundary is stable however many resources change state between calls.
+    /// Expired resources (`expires_at_ledger` reached) are excluded (#1370).
     pub fn list_listed_page(env: Env, cursor: u32, limit: u32) -> CatalogPage {
         Self::scan_catalog(&env, cursor, limit, |resource| {
             resource.state == ResourceState::Listed
+                && !Self::is_resource_expired(&env, resource)
         })
     }
 
@@ -8675,7 +8696,7 @@ impl VaultRegistry {
         // The referenced resource must exist and be for sale: a delisted,
         // frozen, disputed, or tombstoned resource must not accept payments.
         let resource = Self::load(env, &resource_id)?;
-        if resource.state != ResourceState::Listed {
+        if resource.state != ResourceState::Listed || Self::is_resource_expired(env, &resource) {
             return Err(Error::ResourceNotMutable);
         }
 
@@ -9160,6 +9181,15 @@ impl VaultRegistry {
         Ok(resource)
     }
 
+    /// Returns `true` when the resource has an `expires_at_ledger` set and
+    /// the current ledger sequence has reached or passed it.
+    fn is_resource_expired(env: &Env, resource: &Resource) -> bool {
+        resource
+            .expires_at_ledger
+            .map(|e| env.ledger().sequence() >= e)
+            .unwrap_or(false)
+    }
+
     /// Admit only the current layout and one explicitly supported predecessor.
     /// This guard runs before every normal resource mutation because those
     /// methods load through `load`; `save` then upgrades v6 to the current v7.
@@ -9575,7 +9605,7 @@ impl VaultRegistry {
         payer.require_auth();
 
         let resource = Self::load(env, &resource_id)?;
-        if resource.state != ResourceState::Listed {
+        if resource.state != ResourceState::Listed || Self::is_resource_expired(env, &resource) {
             return Err(Error::ResourceNotMutable);
         }
         if amount != Self::tier_price(env, resource.price, tier)? {

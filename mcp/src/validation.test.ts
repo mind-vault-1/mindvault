@@ -883,7 +883,7 @@ describe("tag array arguments", () => {
 
 describe("catalog filter arguments", () => {
   it("accepts every sort value on browse and on search", () => {
-    for (const sort of ["newest", "price_asc", "price_desc", "title"]) {
+    for (const sort of ["newest", "price_asc", "price_desc", "title", "popular"]) {
       expect(() => validateToolArgs("mindvault_browse", { sort })).not.toThrow();
       expect(() => validateToolArgs("mindvault_search", { query: "x", sort })).not.toThrow();
     }

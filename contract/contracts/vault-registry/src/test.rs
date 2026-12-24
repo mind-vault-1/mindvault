@@ -10989,6 +10989,11 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 49] {
             "CreatorListedCount",
             2,
         ),
+        (
+            DataKey::CreatorTombstoneCount(who.clone()),
+            "CreatorTombstoneCount",
+            2,
+        ),
         (DataKey::MemoHash(id.clone()), "MemoHash", 2),
         (DataKey::FeeDestination, "FeeDestination", 1),
         (DataKey::MetadataPointers(id.clone()), "MetadataPointers", 2),
