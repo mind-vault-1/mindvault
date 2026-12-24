@@ -291,6 +291,46 @@ router.get("/resources/:id/verification", async (req, res) => {
   res.json(details);
 });
 
+// GET /resources/:id/leases/:holder — on-chain lease status for (resourceId, holder) (public)
+router.get("/resources/:id/leases/:holder", async (req, res) => {
+  const resourceId = req.params.id as string;
+  const holder = req.params.holder as string;
+
+  if (
+    !resourceId ||
+    resourceId.trim().length === 0 ||
+    resourceId.length > 128 ||
+    /\s/.test(resourceId)
+  ) {
+    res.status(400).json({ error: "Invalid resource id" });
+    return;
+  }
+
+  if (!StrKey.isValidEd25519PublicKey(holder) && !StrKey.isValidContract(holder)) {
+    res.status(400).json({ error: "Invalid Stellar address" });
+    return;
+  }
+
+  try {
+    const lease = await getOnChainLease(resourceId, holder);
+    if (!lease) {
+      res.status(404).json({ error: "Lease not found" });
+      return;
+    }
+    res.json(lease);
+  } catch (err) {
+    getLogger().error(
+      { event: "lease_lookup_failed", resourceId, holder, err },
+      "GET /resources/:id/leases/:holder failed",
+    );
+    const message =
+      err instanceof OnChainLookupError
+        ? "Unable to fetch lease from on-chain registry"
+        : "Internal server error";
+    res.status(503).json({ error: message });
+  }
+});
+
 // GET /resources/:id/thumbnail — resource thumbnail (public)
 router.get("/resources/:id/thumbnail", async (req, res) => {
   const resource = await getResourceById(req.params.id as string);
