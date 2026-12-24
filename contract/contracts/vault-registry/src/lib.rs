@@ -17,6 +17,17 @@ use soroban_sdk::{
     contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env, String, Vec,
 };
 
+contractmeta!(key = "name", val = "MindVault Vault Registry");
+contractmeta!(
+    key = "description",
+    val = "On-chain registry of MindVault vault resources on Stellar: creator ownership, USDC pricing, and metadata pointers."
+);
+contractmeta!(
+    key = "repo",
+    val = "https://github.com/mind-vault-1/mindvault"
+);
+contractmeta!(key = "version", val = "0.0.0");
+
 // ~5s ledgers → 17,280 per day. Persistent entries are bumped ~30 days on each
 // write so an actively-managed resource is never archived out from under us.
 const DAY_IN_LEDGERS: u32 = 17280;
@@ -1943,6 +1954,7 @@ pub enum Error {
 #[contract]
 pub struct VaultRegistry;
 
+#[allow(clippy::too_many_arguments)]
 #[contractimpl]
 impl VaultRegistry {
     /// Register a new resource. Price is in USDC base units (7 decimals).

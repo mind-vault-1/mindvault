@@ -106,7 +106,8 @@
       "@x402/extensions>zod": "^4.6.6",
       "x402-stellar>zod": "^4.6.6",
       "compression": ">=1.8.2",
-      "proxy-addr": ">=2.0.8"
+      "proxy-addr": ">=2.0.8",
+      "cross-spawn": "^7.1.1"
     },
     "ignoredBuiltDependencies": [
       "esbuild"
