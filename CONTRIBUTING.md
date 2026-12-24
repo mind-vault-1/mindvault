@@ -46,6 +46,7 @@ contract.
 ## Local setup
 
 See the complete **[Local Setup Guide](docs/local-setup.md)** to get from a fresh clone to a running server and web app.
+For web translations, see the [i18n contribution guide](docs/web-i18n.md).
 
 ### First contribution: contract-only
 
@@ -139,6 +140,36 @@ and `mcp/` consume the bindings.
 
 See [`contract/README.md`](contract/README.md) for the registry interface and
 deployment steps.
+
+## Tests
+
+JavaScript and TypeScript tests use Vitest and usually live beside the code they
+cover; there is no shared `src/test/` directory for the whole repository.
+
+- `server/src/**/*.test.ts` covers backend routes, middleware, services, and
+  utilities. Payment-header fixtures are defined in
+  [`parseXPayment.test.ts`](server/src/lib/parseXPayment.test.ts); there is no
+  centralized auth-fixture directory.
+- `web/src/**/*.test.tsx` covers React components. The shared browser-test setup
+  is [`web/src/test/setup.ts`](web/src/test/setup.ts).
+- `mcp/src/**/*.test.ts` covers MCP tools.
+- `packages/registry-client/src/**/*.test.ts` covers the registry client.
+- Rust contract unit tests are in
+  [`contract/contracts/vault-registry/src/test.rs`](contract/contracts/vault-registry/src/test.rs).
+
+Run one JavaScript/TypeScript test by passing its path to Vitest from that
+workspace package. For example:
+
+```bash
+pnpm --filter @mindvault/server exec vitest run src/middleware/dynamicPaywall.test.ts
+```
+
+The equivalent commands for other packages are
+`pnpm --filter @mindvault/web exec vitest run src/components/PurchaseConfirmModal.test.tsx`,
+`pnpm --filter @mindvault/mcp exec vitest run src/index.test.ts`, and
+`pnpm --filter @mindvault/registry-client exec vitest run src/index.test.ts`.
+For one Rust test, pass its name as a filter:
+`cargo test --manifest-path contract/Cargo.toml <test_name>`.
 
 ## Running the integrated flow locally
 

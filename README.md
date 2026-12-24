@@ -8,7 +8,7 @@ Creators produce valuable digital work every day, from datasets and research to 
 
 Traditional paywalls rely on accounts, logins, and subscriptions. While this works well for humans, it doesn’t work for AI agents. An agent can’t easily create an account, manage subscriptions, or go through authentication flows. But it can send HTTP requests and sign blockchain payments. That should be all it needs.
 
-## What MindVault Does  
+## What MindVault Does
 
 MindVault gives creators a vault for their digital resources. Each stored resource gets a unique URL with a programmable paywall. When anything — a browser, a script, an AI agent — requests that URL:
 
@@ -190,6 +190,10 @@ MindVault does not require Docker Compose. External services used locally:
 
 Wallet helpers live in `server/scripts/generate-wallet.ts` (run via `make wallets` or `pnpm generate-wallet`) and `server/scripts/setup-usdc.ts` (run via `make setup-usdc`).
 
+## Documentation
+
+- **[docs/README.md](docs/README.md)** — index of contract, server, MCP, web, and operations documentation.
+
 ## Architecture
 
 - **[docs/architecture.md](docs/architecture.md)** — how x402 + USDC handles payment and how the vault-registry contract is the on-chain source of truth for ownership, price, and content integrity. Includes a full system diagram.
@@ -207,6 +211,8 @@ Wallet helpers live in `server/scripts/generate-wallet.ts` (run via `make wallet
 - **Deployment runbook**: see [docs/deployment-runbook.md](docs/deployment-runbook.md) — step-by-step guide to deploy the full stack (contract + server + frontend + MCP) to a new Stellar network.
 - **Contract upgrade checklist**: see [docs/contract-upgrade-checklist.md](docs/contract-upgrade-checklist.md) — preflight checks before deploying a new vault-registry WASM (build, optimize, test, network, contract ID, binding regeneration).
 - **Contract roles and authorization**: see [docs/contract-roles-authorization.md](docs/contract-roles-authorization.md) — role capabilities, per-method authorization groups, multisigner calls, and governance implications.
+- **Moderation workflow**: see [docs/moderation.md](docs/moderation.md) — moderator and admin roles, flagging, disputes, emergency delist, and tombstones, with a state diagram.
+- **Fee operations**: see [docs/fee-operations.md](docs/fee-operations.md) — admin how-to for setting fee rates and recipients, routing the platform fee, and claiming accrued fees.
 - **Contract storage footprint**: see [docs/contract-storage-footprint.md](docs/contract-storage-footprint.md) — what each vault-registry ledger entry costs in XDR bytes, and the budgets that keep it from growing silently; regenerate with `make footprint`.
 
 ## Testing the 402 Flow

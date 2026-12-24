@@ -2,27 +2,40 @@
 
 All variables are read by `server/src/config.ts` using Zod validation. If a required variable is missing or malformed, the server exits with a descriptive error at startup.
 
-Copy `server/.env.example` to `server/.env` and fill in the values before running locally.
+Copy `server/.env.example` to `server/.env` and fill in the values before running locally. Never commit `server/.env` — it holds secret keys.
+
+MCP-specific variables are listed in the [MCP](#mcp) section below; the machine-readable inventory is in [`mcp-env-variables.md`](./mcp-env-variables.md).
 
 ---
 
 ## Server
 
-| Variable   | Required | Default                 | Description                                                                                             |
-| ---------- | -------- | ----------------------- | ------------------------------------------------------------------------------------------------------- |
-| `PORT`     | no       | `4021`                  | TCP port the Express server listens on.                                                                 |
-| `BASE_URL` | no       | `http://localhost:4021` | Public base URL. Used to build `accessUrl` in API responses. Set to your deployed origin in production. |
+| Variable                       | Required | Default                 | Description                                                                                                             |
+| ------------------------------ | -------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                     | no       | `development`           | Runtime environment (`development`, `production`, or `test`).                                                            |
+| `PORT`                         | no       | `4021`                  | TCP port the Express server listens on.                                                                                 |
+| `BASE_URL`                     | no       | `http://localhost:4021` | Public base URL. Used to build `accessUrl` in API responses. Set to your deployed origin in production.                  |
+| `WEB_APP_URL`                  | no       | `http://localhost:5173` | Web app URL used for CORS and redirects.                                                                                |
+| `ALLOWED_ORIGINS`              | no       | —                       | Comma-separated browser origins allowed in production (defaults to `WEB_APP_URL`).                                      |
+| `REQUEST_TIMEOUT_MS`           | no       | `30000`                 | Per-request timeout; slow upstreams return 503.                                                                         |
+| `GRACEFUL_SHUTDOWN_TIMEOUT_MS` | no       | `10000`                 | Maximum time to drain in-flight requests on SIGTERM/SIGINT.                                                             |
+| `IDEMPOTENCY_TTL_MS`           | no       | `86400000`              | How long a publish `Idempotency-Key` is remembered (24 h).                                                              |
+| `CATALOG_CACHE_TTL_MS`         | no       | `10000`                 | Short-lived cache TTL for catalog and preview reads.                                                                    |
 
 ---
 
 ## Stellar / x402
 
-| Variable           | Required | Default                            | Description                                                                                                                                             |
-| ------------------ | -------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NETWORK`          | no       | `stellar:testnet`                  | x402 network identifier. Use `stellar:testnet` for testnet, `stellar:mainnet` for mainnet.                                                              |
-| `FACILITATOR_URL`  | no       | `https://www.x402.org/facilitator` | x402 facilitator endpoint used to verify and settle payments.                                                                                           |
-| `PAY_TO`           | **yes**  | —                                  | Platform Stellar wallet address (`G...`). Receives verification fees ($0.10 USDC per verification).                                                     |
-| `AGENT_SECRET_KEY` | **yes**  | —                                  | Platform agent secret key (`S...`). Signs Soroban auth entries when the server pays for content verification autonomously. **Never commit this value.** |
+| Variable             | Required | Default                            | Description                                                                                                                                             |
+| -------------------- | -------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STELLAR_NETWORK`    | no       | `testnet`                          | Deployment network selector (`testnet` or `mainnet`). Supplies defaults for RPC, USDC, and x402 network when those variables are omitted.               |
+| `NETWORK`            | no       | from `STELLAR_NETWORK`             | x402 network identifier (`stellar:testnet` or `stellar:pubnet`; `stellar:mainnet` is accepted as an alias for pubnet).                                 |
+| `FACILITATOR_URL`    | no       | `https://www.x402.org/facilitator` | x402 facilitator endpoint used to verify and settle payments.                                                                                           |
+| `PAY_TO`             | **yes**  | —                                  | Platform Stellar wallet address (`G...`). Receives verification fees ($0.10 USDC per verification).                                                     |
+| `AGENT_SECRET_KEY`   | **yes**  | —                                  | Platform agent secret key (`S...`). Signs Soroban auth entries when the server pays for content verification autonomously. **Never commit this value.** |
+| `USDC_CONTRACT_ID`   | no       | from `STELLAR_NETWORK`             | Soroban USDC Stellar Asset Contract for the selected network.                                                                                           |
+
+Startup validation rejects mixed settings, such as `STELLAR_NETWORK=testnet` paired with a mainnet RPC URL or USDC contract ID.
 
 Example (testnet):
 
@@ -39,7 +52,7 @@ AGENT_SECRET_KEY=<your-stellar-secret-key>
 
 | Variable                     | Required | Default                               | Description                                                                                                                                                                                                         |
 | ---------------------------- | -------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SOROBAN_RPC_URL`            | no       | `https://soroban-testnet.stellar.org` | Soroban RPC endpoint. Override for mainnet (`https://soroban-mainnet.stellar.org`) or a self-hosted node.                                                                                                           |
+| `SOROBAN_RPC_URL`            | no       | from `STELLAR_NETWORK`                | Soroban RPC endpoint (`https://soroban-testnet.stellar.org` on testnet, `https://soroban.stellar.org` on mainnet). Override for a self-hosted node.                                                                 |
 | `VAULT_REGISTRY_CONTRACT_ID` | **yes**  | —                                     | Contract ID of the deployed `vault-registry` Soroban contract. The testnet canonical deployment is `CDQKUIADLO5S5WEHEUTTXX2M45WAHVRU2PBEBD6ZGDKMOP5A72FJ3OD4`. See `contract/README.md` for how to deploy your own. |
 | `REGISTRY_CONTRACT_ID`       | **yes**  | —                                     | Alias for the vault registry contract ID (same contract, read by the registry client package).                                                                                                                      |
 | `REGISTRY_SECRET_KEY`        | **yes**  | —                                     | Secret key of the registry deployer / owner account. Required to write entries to the on-chain registry. **Never commit this value.**                                                                               |
@@ -70,10 +83,18 @@ AGENT_SECRET_KEY=<your-stellar-secret-key>
 
 ## Limits
 
-| Variable             | Required | Default | Description                                                                                     |
-| -------------------- | -------- | ------- | ----------------------------------------------------------------------------------------------- |
-| `MAX_FILE_SIZE_MB`   | no       | `50`    | Maximum size for file upload resources, in megabytes. Enforced by the multer middleware.        |
-| `VERIFICATION_PRICE` | no       | `0.10`  | Price in USDC charged per content verification (the x402-paywalled `/verify-content` endpoint). |
+| Variable                            | Required | Default | Description                                                                                     |
+| ----------------------------------- | -------- | ------- | ----------------------------------------------------------------------------------------------- |
+| `MAX_FILE_SIZE_MB`                  | no       | `50`    | Maximum size for file upload resources, in megabytes. Enforced by the multer middleware.        |
+| `VERIFICATION_PRICE`                | no       | `0.10`  | Price in USDC charged per content verification (the x402-paywalled `/verify-content` endpoint). |
+| `RATE_LIMIT_VERIFY_IP_MAX`          | no       | `10`    | Maximum verify-content requests per IP per window.                                              |
+| `RATE_LIMIT_VERIFY_IP_WINDOW_MS`    | no       | `60000` | Verify-content per-IP rate-limit window in milliseconds.                                        |
+| `RATE_LIMIT_VERIFY_WALLET_MAX`      | no       | `5`     | Maximum verify-content requests per payer wallet per window.                                    |
+| `RATE_LIMIT_VERIFY_WALLET_WINDOW_MS` | no      | `3600000` | Verify-content per-wallet rate-limit window in milliseconds.                                  |
+| `RATE_LIMIT_PUBLISH_IP_MAX`         | no       | `20`    | Maximum publish requests per IP per window.                                                     |
+| `RATE_LIMIT_PUBLISH_IP_WINDOW_MS`   | no       | `60000` | Publish per-IP rate-limit window in milliseconds.                                               |
+| `RATE_LIMIT_PUBLISH_WALLET_MAX`     | no       | `10`    | Maximum publish requests per publisher wallet per window.                                       |
+| `RATE_LIMIT_PUBLISH_WALLET_WINDOW_MS` | no     | `3600000` | Publish per-wallet rate-limit window in milliseconds.                                        |
 
 ### MCP automatic payment ceiling
 
@@ -276,12 +297,19 @@ Read-only tools are never gated. Preview/no-op calls (`mindvault_reset` without 
 
 ## Mainnet-Specific Notes
 
-When deploying to mainnet, change:
+Set `STELLAR_NETWORK=mainnet` to fill in the mainnet defaults, then set your own contract IDs and wallet:
 
-- `NETWORK` → `stellar:mainnet`
-- `SOROBAN_RPC_URL` → `https://soroban-mainnet.stellar.org`
-- `VAULT_REGISTRY_CONTRACT_ID` / `REGISTRY_CONTRACT_ID` → your mainnet contract ID (requires redeployment)
-- `PAY_TO` → your mainnet wallet address
-- `BASE_URL` → your production domain
+| Variable                     | Mainnet value                                                            |
+| ---------------------------- | ------------------------------------------------------------------------ |
+| `STELLAR_NETWORK`            | `mainnet`                                                                |
+| `NETWORK`                    | `stellar:pubnet`                                                         |
+| `SOROBAN_RPC_URL`            | `https://soroban.stellar.org`                                            |
+| `USDC_CONTRACT_ID`           | `CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75`               |
+| `VAULT_REGISTRY_CONTRACT_ID` | Your deployed mainnet vault-registry contract ID                         |
+| `REGISTRY_CONTRACT_ID`       | Same as `VAULT_REGISTRY_CONTRACT_ID`                                     |
+| `PAY_TO`                     | Your mainnet wallet address                                              |
+| `BASE_URL`                   | Your production domain                                                   |
 
-See [`docs/mainnet-deployment-checklist.md`](./mainnet-deployment-checklist.md) for the full migration guide.
+Startup validation rejects mixed settings (for example, `STELLAR_NETWORK=testnet` with a mainnet RPC URL or USDC contract ID).
+
+See [`mainnet-deployment-checklist.md`](./mainnet-deployment-checklist.md) for the full migration guide.

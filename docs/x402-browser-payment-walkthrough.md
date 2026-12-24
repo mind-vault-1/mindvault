@@ -199,7 +199,7 @@ See [wallet connection troubleshooting — rejected signature](wallet-connection
 **Fix:**
 
 1. Open Freighter → switch network dropdown to **Testnet**.
-2. Confirm server config: `NETWORK=stellar:testnet`, `SOROBAN_RPC_URL=https://soroban-testnet.stellar.org` (see [server env](server-env.md)).
+2. Confirm server config: `NETWORK=stellar:testnet`, `SOROBAN_RPC_URL=https://soroban-testnet.stellar.org` (see [environment variables](environment-variables.md)).
 3. Fetch a fresh 402 response and sign again — do not reuse an old `X-Payment` header.
 
 See [x402 payment troubleshooting — wrong network](x402-payment-troubleshooting.md#wrong-network-testnet-vs-mainnet).

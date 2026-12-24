@@ -431,9 +431,13 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("revoke_lease", "creator"),
     ("get_lease", "—"),
     ("list_holder_leases", "—"),
+    ("list_leases_by_holder", "—"),
+    ("list_leases_by_resource", "—"),
     ("get_lease_statuses", "—"),
     ("lease_is_active", "—"),
     ("lease_price", "—"),
+    ("set_lease_config", "admin"),
+    ("get_lease_config", "—"),
     // ── TTL ───────────────────────────────────────────────────────────────
     ("extend_resource_ttl", "creator"),
     // ── Lease renewal ─────────────────────────────────────────────────────
@@ -1538,6 +1542,10 @@ pub enum DataKeyExt {
     TombstoneCount,
     /// Tombstone history entry at a 0-based position.
     Tombstone(u32),
+    /// Number of settled payments recorded against a resource, keyed by
+    /// resource id. Incremented once per successful `settle_payment` and
+    /// never decremented by refunds — it measures gross settled sales.
+    ResourceSalesCount(String),
 }
 
 /// Payload of every role grant/revoke event (`addverif`/`rmverif`,
@@ -2000,6 +2008,22 @@ pub struct LeaseRenewalInfo {
     pub renewal_duration: u32,
     /// What the new expiry ledger would be after renewal.
     pub new_expiry_after_renewal: u32,
+}
+
+/// Admin-tunable lease tier price multipliers, stored in instance storage
+/// under `DataKeyExt::LeaseConfig`. When no config has been set, every
+/// multiplier falls back to its compile-time default
+/// (`LEASE_HOUR_MULTIPLIER` 1, `LEASE_DAY_MULTIPLIER` 5,
+/// `LEASE_WEEK_MULTIPLIER` 20).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaseConfig {
+    /// Price multiplier for `LeaseTier::Hour`.
+    pub hour_multiplier: i128,
+    /// Price multiplier for `LeaseTier::Day`.
+    pub day_multiplier: i128,
+    /// Price multiplier for `LeaseTier::Week`.
+    pub week_multiplier: i128,
 }
 
 // Spec export is disabled because this enum exceeds the XDR limit of 50
@@ -3159,6 +3183,20 @@ impl VaultRegistry {
         env.events()
             .publish((symbol_short!("cancel"), id), resource.creator);
         Ok(())
+    }
+
+    /// Read the address a pending ownership transfer for `id` targets, or
+    /// `None` when no transfer is proposed — including after the proposal
+    /// has been accepted or cancelled. Bumps the entry's TTL on a
+    /// successful read.
+    pub fn get_pending_transfer(env: Env, id: String) -> Option<Address> {
+        Self::validate_resource_id(&id).ok()?;
+        let key = DataKey::PendingTransfer(id);
+        let pending: Option<Address> = env.storage().persistent().get(&key);
+        if pending.is_some() {
+            Self::bump_persistent(&env, &key);
+        }
+        pending
     }
 
     /// Set a resource's creator-controlled listing state. Only
@@ -4463,6 +4501,15 @@ impl VaultRegistry {
         Self::validate_resource_id(&id)?;
         Self::load(&env, &id)?;
         Ok(Self::listing_revision(&env, &id))
+    }
+
+    /// Listed price of a resource in USDC base units, without loading any
+    /// other field. Errors `NotFound` when no resource is registered under
+    /// `id`.
+    pub fn get_price(env: Env, id: String) -> Result<i128, Error> {
+        Self::validate_resource_id(&id)?;
+        let resource = Self::load(&env, &id)?;
+        Ok(resource.price)
     }
 
     /// Total number of resources successfully registered (monotonic; not decremented on transfer).
@@ -6332,6 +6379,16 @@ impl VaultRegistry {
             Self::bump_persistent(&env, &earnings_key);
         }
 
+        // Gross settled-sales counter for the resource. Incremented once
+        // here and never decremented by refunds: it answers "how many times
+        // has this been bought", not "how much has been kept" (#1350).
+        let sales_key = DataKeyExt::ResourceSalesCount(receipt.resource_id.clone());
+        let sales: u32 = env.storage().persistent().get(&sales_key).unwrap_or(0);
+        env.storage()
+            .persistent()
+            .set(&sales_key, &(sales.saturating_add(1)));
+        Self::bump_persistent(&env, &sales_key);
+
         let deadline = env
             .ledger()
             .sequence()
@@ -6459,6 +6516,64 @@ impl VaultRegistry {
             items,
             next_cursor: if i < total { Some(i) } else { None },
         })
+    }
+
+    /// Whether `buyer` has ever completed a purchase of `resource_id`.
+    /// Counts only receipts that are `Settled` and not fully refunded:
+    /// escrowed (pending) receipts and receipts whose full amount has been
+    /// refunded return `false`. Partially refunded receipts still count.
+    /// Returns `false` for malformed ids or a pair with no receipts.
+    pub fn has_purchased(env: Env, buyer: Address, resource_id: String) -> bool {
+        if Self::validate_resource_id(&resource_id).is_err() {
+            return false;
+        }
+        let page_key = DataKey::PaymentReceiptIds(resource_id, buyer);
+        let ids: Vec<String> = env
+            .storage()
+            .persistent()
+            .get(&page_key)
+            .unwrap_or_else(|| Vec::new(&env));
+        if ids.is_empty() {
+            return false;
+        }
+        Self::bump_persistent(&env, &page_key);
+        for i in 0..ids.len() {
+            let receipt_id = ids.get(i).unwrap();
+            let receipt: PaymentReceipt = match env
+                .storage()
+                .persistent()
+                .get(&DataKey::PaymentReceipt(receipt_id))
+            {
+                Some(receipt) => receipt,
+                None => continue,
+            };
+            if receipt.state != PaymentState::Settled {
+                continue;
+            }
+            if env
+                .storage()
+                .persistent()
+                .has(&DataKeyExt::PaymentFullyRefunded(receipt.receipt_id))
+            {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Number of times a payment for `id` has been settled. Incremented
+    /// only by `settle_payment`; refunds never decrement it — the counter
+    /// tracks gross settled sales, not net retained sales. Unknown or
+    /// malformed ids read as `0`.
+    pub fn resource_sales_count(env: Env, id: String) -> u32 {
+        if Self::validate_resource_id(&id).is_err() {
+            return 0;
+        }
+        env.storage()
+            .persistent()
+            .get(&DataKeyExt::ResourceSalesCount(id))
+            .unwrap_or(0)
     }
 
     /// Record a completed creator-initiated refund for a settled payment.
@@ -7458,12 +7573,13 @@ impl VaultRegistry {
     // ─── Time-limited access leases ──────────────────────────────────────────
 
     /// Price of a lease of `tier` on `resource_id`: the resource's current
-    /// per-request price times the tier's multiplier (`LEASE_*_MULTIPLIER`).
+    /// per-request price times the tier's multiplier (the admin-configured
+    /// [`LeaseConfig`] value, or `LEASE_*_MULTIPLIER` when no config is set).
     /// Errors `NotFound` for an unknown resource.
     pub fn lease_price(env: Env, resource_id: String, tier: LeaseTier) -> Result<i128, Error> {
         Self::validate_resource_id(&resource_id)?;
         let resource = Self::load(&env, &resource_id)?;
-        Self::tier_price(resource.price, tier)
+        Self::tier_price(&env, resource.price, tier)
     }
 
     /// Read-only quote for a lease: returns both price (in USDC stroops) and
@@ -7480,7 +7596,7 @@ impl VaultRegistry {
     ) -> Result<LeaseQuote, Error> {
         Self::validate_resource_id(&resource_id)?;
         let resource = Self::load(&env, &resource_id)?;
-        let price = Self::tier_price(resource.price, tier)?;
+        let price = Self::tier_price(&env, resource.price, tier)?;
         let duration_ledgers = Self::tier_ledgers(tier);
 
         Ok(LeaseQuote {
@@ -7489,6 +7605,35 @@ impl VaultRegistry {
             price,
             duration_ledgers,
         })
+    }
+
+    /// Store admin-tunable lease tier price multipliers in instance storage.
+    /// Requires the current admin's authorization and errors `AdminNotSet`
+    /// before any admin has been bootstrapped. Every multiplier must be
+    /// strictly positive (`InvalidPrice`); a rejected call leaves the stored
+    /// config (or the absence of one) unchanged. Until this is called, all
+    /// lease pricing falls back to the compile-time `LEASE_*_MULTIPLIER`
+    /// constants, which is also what [`get_lease_config`] reports.
+    pub fn set_lease_config(env: Env, config: LeaseConfig) -> Result<(), Error> {
+        let admin = Self::require_admin(&env)?;
+        admin.require_auth();
+        Self::require_not_paused(&env)?;
+        if config.hour_multiplier <= 0 || config.day_multiplier <= 0 || config.week_multiplier <= 0
+        {
+            return Err(Error::InvalidPrice);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKeyExt::LeaseConfig, &config);
+        Self::bump_instance(&env);
+        Ok(())
+    }
+
+    /// The active lease tier price multipliers: the admin-set
+    /// [`LeaseConfig`] when one exists, otherwise the compile-time
+    /// `LEASE_*_MULTIPLIER` defaults (1 / 5 / 20). Never errors.
+    pub fn get_lease_config(env: Env) -> LeaseConfig {
+        Self::load_lease_config(&env)
     }
 
     /// Record a lease bought by `holder` in `Pending` state, awaiting a
@@ -7585,7 +7730,7 @@ impl VaultRegistry {
         if resource.state != ResourceState::Listed {
             return Err(Error::ResourceNotMutable);
         }
-        if amount != Self::tier_price(resource.price, tier)? {
+        if amount != Self::tier_price(&env, resource.price, tier)? {
             return Err(Error::PaymentAmountMismatch);
         }
 
@@ -7801,6 +7946,71 @@ impl VaultRegistry {
         }
     }
 
+    /// Flat-vector form of [`list_holder_leases`]: a bounded page of the
+    /// leases that currently grant `holder` access, returned as a `Vec` so a
+    /// caller never needs to know any resource ids.
+    ///
+    /// - `cursor` is the index to resume from; pass `0` for the first page.
+    ///   The scan always advances by the effective page size, so the next
+    ///   call resumes at `cursor + limit` even when entries were skipped.
+    /// - `limit` is clamped to `1..=LIST_PAGE_CAP` (20), the same cap every
+    ///   other page read applies.
+    /// - Pending, revoked, and expired leases are skipped with the same
+    ///   predicate used by `lease_is_active`; callers that need an explicit
+    ///   end-of-list marker should use `list_holder_leases` instead.
+    pub fn list_leases_by_holder(env: Env, holder: Address, cursor: u32, limit: u32) -> Vec<Lease> {
+        Self::list_holder_leases(env, holder, Some(cursor), limit).items
+    }
+
+    /// Return a bounded vector of the leases on `resource_id` that currently
+    /// grant access, in the order the holders' leases were first recorded.
+    ///
+    /// The holder index is maintained by `write_lease` (the shared body of
+    /// `buy_lease` / `record_lease`), so a creator can enumerate lease
+    /// holders without knowing them in advance.
+    ///
+    /// - `cursor` is the index to resume from; pass `0` for the first page.
+    ///   The scan always advances by the effective page size, so the next
+    ///   call resumes at `cursor + limit` even when entries were skipped.
+    /// - `limit` is clamped to `1..=LIST_PAGE_CAP` (20), the same cap every
+    ///   other page read applies.
+    /// - Pending, revoked, and expired leases are skipped with the same
+    ///   predicate used by `lease_is_active`, so only leases that actually
+    ///   grant access are returned; the cursor still advances past them so
+    ///   paging always terminates.
+    /// - An unknown resource returns an empty vector.
+    pub fn list_leases_by_resource(
+        env: Env,
+        resource_id: String,
+        cursor: u32,
+        limit: u32,
+    ) -> Vec<Lease> {
+        let limit = limit.clamp(1, LIST_PAGE_CAP);
+        let index_key = DataKeyExt::ResourceLeaseIndex(resource_id.clone());
+        let index: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&index_key)
+            .unwrap_or_else(|| Vec::new(&env));
+        if index.len() != 0 {
+            Self::bump_persistent(&env, &index_key);
+        }
+
+        let start = cursor.min(index.len());
+        let end = start.saturating_add(limit).min(index.len());
+        let mut items = Vec::new(&env);
+        for position in start..end {
+            let holder = index.get(position).unwrap();
+            let key = DataKey::Lease(resource_id.clone(), holder);
+            if let Some(lease) = env.storage().persistent().get::<DataKey, Lease>(&key) {
+                if Self::lease_grants_access(&env, &lease) {
+                    items.push_back(lease);
+                }
+            }
+        }
+        items
+    }
+
     /// Renew an active, unexpired lease. Only the holder may renew it.
     /// Renewal extends the existing expiry by the selected tier's duration and
     /// requires the exact current tier price. Emits `leasernew`.
@@ -7833,7 +8043,7 @@ impl VaultRegistry {
             return Err(Error::InvalidPaymentTransition);
         }
 
-        let renewal_price = Self::tier_price(resource.price, tier)?;
+        let renewal_price = Self::tier_price(&env, resource.price, tier)?;
         if amount != renewal_price {
             return Err(Error::PaymentAmountMismatch);
         }
@@ -7889,7 +8099,7 @@ impl VaultRegistry {
         let renewable = is_active && resource_listed;
 
         // Calculate renewal price and duration
-        let renewal_price = Self::tier_price(resource.price, lease.tier)?;
+        let renewal_price = Self::tier_price(&env, resource.price, lease.tier)?;
         let renewal_duration = Self::tier_ledgers(lease.tier);
         let new_expiry_after_renewal = lease.expiry_ledger.saturating_add(renewal_duration);
 
@@ -9532,13 +9742,30 @@ impl VaultRegistry {
         }
     }
 
-    fn tier_price(price: i128, tier: LeaseTier) -> Result<i128, Error> {
+    /// The multiplier for `tier`: the admin-configured [`LeaseConfig`]
+    /// value when one has been set, otherwise the compile-time
+    /// `LEASE_*_MULTIPLIER` constant for that tier.
+    fn tier_price(env: &Env, price: i128, tier: LeaseTier) -> Result<i128, Error> {
+        let config = Self::load_lease_config(env);
         let multiplier = match tier {
-            LeaseTier::Hour => LEASE_HOUR_MULTIPLIER,
-            LeaseTier::Day => LEASE_DAY_MULTIPLIER,
-            LeaseTier::Week => LEASE_WEEK_MULTIPLIER,
+            LeaseTier::Hour => config.hour_multiplier,
+            LeaseTier::Day => config.day_multiplier,
+            LeaseTier::Week => config.week_multiplier,
         };
         price.checked_mul(multiplier).ok_or(Error::PriceExceedsMax)
+    }
+
+    /// The stored lease config, or the compile-time defaults when the admin
+    /// has never called `set_lease_config`.
+    fn load_lease_config(env: &Env) -> LeaseConfig {
+        env.storage()
+            .instance()
+            .get(&DataKeyExt::LeaseConfig)
+            .unwrap_or(LeaseConfig {
+                hour_multiplier: LEASE_HOUR_MULTIPLIER,
+                day_multiplier: LEASE_DAY_MULTIPLIER,
+                week_multiplier: LEASE_WEEK_MULTIPLIER,
+            })
     }
 
     /// `base` plus the duration of `tier`, or `InvalidPaymentTransition` when that
@@ -9588,7 +9815,7 @@ impl VaultRegistry {
         if resource.state != ResourceState::Listed {
             return Err(Error::ResourceNotMutable);
         }
-        if amount != Self::tier_price(resource.price, tier)? {
+        if amount != Self::tier_price(env, resource.price, tier)? {
             return Err(Error::PaymentAmountMismatch);
         }
 
@@ -9637,6 +9864,30 @@ impl VaultRegistry {
             index.push_back(lease.resource_id.clone());
             env.storage().persistent().set(&index_key, &index);
             Self::bump_persistent(env, &index_key);
+        }
+
+        // Maintain the resource-scoped index used by `list_leases_by_resource`,
+        // with the same duplicate-free slot reuse as the holder index so the
+        // cursor stays deterministic across re-purchases.
+        let resource_index_key = DataKeyExt::ResourceLeaseIndex(lease.resource_id.clone());
+        let mut holders: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&resource_index_key)
+            .unwrap_or_else(|| Vec::new(env));
+        let mut seen_holder = false;
+        for position in 0..holders.len() {
+            if holders.get(position).unwrap() == lease.holder {
+                seen_holder = true;
+                break;
+            }
+        }
+        if !seen_holder {
+            holders.push_back(lease.holder.clone());
+            env.storage()
+                .persistent()
+                .set(&resource_index_key, &holders);
+            Self::bump_persistent(env, &resource_index_key);
         }
 
         // Track the resource price for the active-lease fee-config guard (#991).
