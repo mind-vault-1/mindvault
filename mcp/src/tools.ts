@@ -15,13 +15,32 @@
  */
 
 import { catalogFilterInputProperties } from "./catalogFilters.js";
+import { ONCHAIN_PREFLIGHT_OUTPUT_SCHEMA } from "./onchainPreflight.js";
+import {
+  DEPLOYMENT_MANIFEST_INPUT_SCHEMA,
+  DEPLOYMENT_VERIFICATION_OUTPUT_SCHEMA,
+} from "./deploymentVerification.js";
+import { MIGRATION_PREVIEW_OUTPUT_SCHEMA } from "./stateMigrationPreview.js";
+import {
+  SUPPORT_BUNDLE_DEFAULT_AUDIT_LINES,
+  SUPPORT_BUNDLE_MAX_AUDIT_LINES,
+  SUPPORT_BUNDLE_OUTPUT_SCHEMA,
+} from "./supportBundle.js";
 import { withToolErrorVariant } from "./outputValidation.js";
+import { MAX_AUDIT_QUERY_RESULTS } from "./auditQuery.js";
+import {
+  PUBLISH_BATCH_PREVIEW_MAX_ITEMS,
+  PUBLISH_BATCH_PREVIEW_OUTPUT_SCHEMA,
+} from "./publishBatchPreview.js";
 import {
   AGENT_STATUS_OUTPUT_SCHEMA,
+  AUDIT_QUERY_OUTPUT_SCHEMA,
   ATTESTATION_VERIFICATION_OUTPUT_SCHEMA,
   BATCH_CATALOG_LOOKUP_OUTPUT_SCHEMA,
   CATALOG_LIST_OUTPUT_SCHEMA,
   CONSISTENCY_OUTPUT_SCHEMA,
+  METADATA_DIFF_OUTPUT_SCHEMA,
+  CONTRACT_EVENT_HISTORY_OUTPUT_SCHEMA,
   FEE_CONFIG_OUTPUT_SCHEMA,
   LIST_PROFILES_OUTPUT_SCHEMA,
   METADATA_HASH_PREVIEW_OUTPUT_SCHEMA,
@@ -31,29 +50,46 @@ import {
   LEASE_BUY_OUTPUT_SCHEMA,
   LEASE_STATUS_OUTPUT_SCHEMA,
   PENDING_TRANSFER_OUTPUT_SCHEMA,
+  PREPARE_OWNERSHIP_TRANSFER_OUTPUT_SCHEMA,
   PREVIEW_OUTPUT_SCHEMA,
   PUBLISH_BUY_OUTPUT_SCHEMA,
   PUBLISH_BATCH_OUTPUT_SCHEMA,
   PUBLISH_STATUS_OUTPUT_SCHEMA,
   PUBLISH_TEMPLATE_OUTPUT_SCHEMA,
+  PUBLISHER_VERIFICATION_OUTPUT_SCHEMA,
   PROFILE_EXPORT_OUTPUT_SCHEMA,
   PROFILE_IMPORT_OUTPUT_SCHEMA,
   PURCHASE_HISTORY_OUTPUT_SCHEMA,
+  RECEIPT_VERIFICATION_OUTPUT_SCHEMA,
   BUY_OUTPUT_SCHEMA,
   RECOVER_CACHE_OUTPUT_SCHEMA,
   REGISTER_ONCHAIN_OUTPUT_SCHEMA,
   REGISTRY_COUNT_OUTPUT_SCHEMA,
+  REGISTRY_CREATOR_PAGE_OUTPUT_SCHEMA,
   REGISTRY_INFO_OUTPUT_SCHEMA,
+  REGISTRY_ERROR_EXPLANATION_OUTPUT_SCHEMA,
   REGISTRY_LIST_OUTPUT_SCHEMA,
+  REGISTRY_TAG_SEARCH_OUTPUT_SCHEMA,
   REGISTRY_LOOKUP_OUTPUT_SCHEMA,
   RESOURCE_SUBSCRIPTION_OUTPUT_SCHEMA,
+  RPC_HEALTH_OUTPUT_SCHEMA,
+  STATE_DIAGNOSTICS_OUTPUT_SCHEMA,
+  CACHE_CHAIN_DIFF_OUTPUT_SCHEMA,
+  UPSTREAM_HEALTH_OUTPUT_SCHEMA,
+  SERVER_ENDPOINTS_OUTPUT_SCHEMA,
   TX_STATUS_OUTPUT_SCHEMA,
   USE_PROFILE_OUTPUT_SCHEMA,
+  WALLET_ALLOWANCE_OUTPUT_SCHEMA,
   WALLET_BALANCES_OUTPUT_SCHEMA,
   WALLET_INFO_OUTPUT_SCHEMA,
   WALLET_SETUP_OUTPUT_SCHEMA,
 } from "./outputSchemas.js";
-import { RECEIPT_EXPORT_MAX_LIMIT, RECEIPT_EXPORT_OUTPUT_SCHEMA } from "./receipts.js";
+import {
+  RECEIPT_EXPORT_MAX_LIMIT,
+  RECEIPT_EXPORT_OUTPUT_SCHEMA,
+  RECEIPT_ROW_FIELDS,
+} from "./receipts.js";
+import { SPENDING_SUMMARY_OUTPUT_SCHEMA } from "./spendingSummary.js";
 import {
   DEBUG_BUNDLE_DEFAULT_AUDIT_LINES,
   DEBUG_BUNDLE_MAX_AUDIT_LINES,
@@ -110,6 +146,12 @@ export interface ToolDefinition {
   annotations: ToolAnnotations;
 }
 
+const CONFIRM_DESTRUCTIVE_PROPERTY = {
+  type: "boolean",
+  description:
+    "Required when MINDVAULT_CONFIRM_DESTRUCTIVE_OPERATIONS is enabled: explicitly confirm that this tool may replace local wallet/profile/state data or make an irreversible on-chain change.",
+} as const;
+
 const DEFINED_TOOLS: ToolDefinition[] = [
   {
     name: "mindvault_setup_wallet",
@@ -129,6 +171,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           description:
             "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1). Explicitly confirm this mutation/payment on the public Stellar network.",
         },
+        confirmDestructive: CONFIRM_DESTRUCTIVE_PROPERTY,
       },
       required: [],
     },
@@ -136,7 +179,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     annotations: {
       title: "Set Up Wallet",
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: false,
     },
   },
@@ -148,6 +191,40 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     outputSchema: WALLET_INFO_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
     annotations: {
       title: "Wallet Info",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_wallet_balances",
+    description:
+      "Balances for every configured agent wallet (each profile with a wallet) plus the platform wallet, from PLATFORM_WALLET_ADDRESS when set. Read-only. Reports XLM total/available/reserve and USDC balance/status per wallet over Horizon, plus totals across unique wallets. A wallet that fails to load is reported with a note rather than failing the whole call.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      required: [],
+    },
+    outputSchema: WALLET_BALANCES_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Wallet Balances",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_wallet_allowance",
+    description:
+      "Summarize the active wallet's USDC balance, estimated pending spend, and configured automatic payment ceiling on the active network. Read-only: it never signs, transfers, or pays. Every amount carries its asset (USDC, issuer, Soroban contract) and x402 network identity. Pending spend is an estimate derived from local purchase receipts without an on-chain transaction hash, and the remaining allowance is a derived estimate of the largest next automatic payment the ceiling and available balance would permit.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      required: [],
+    },
+    outputSchema: WALLET_ALLOWANCE_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Wallet Allowance",
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
@@ -174,13 +251,14 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           description:
             "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1). Explicitly confirm restoring credentials for the public Stellar network.",
         },
+        confirmDestructive: CONFIRM_DESTRUCTIVE_PROPERTY,
       },
       required: ["secretKey"],
     },
     annotations: {
       title: "Repair Sponsored Account",
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: true,
     },
   },
@@ -237,7 +315,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
   {
     name: "mindvault_import_profiles",
     description:
-      "Import a versioned, non-secret profile setup payload. It merges profile names and preferences without overwriting wallet credentials or publisher API keys.",
+      "Import a versioned, non-secret profile setup payload. It merges profile names and preferences without overwriting wallet credentials or publisher API keys. Network bindings are validated before merging: an unknown network, or one that would rebind a profile whose wallet is already bound to the other network, rejects the whole payload with a per-profile list and merges nothing.",
     inputSchema: {
       type: "object",
       properties: { data: { type: "string", description: "JSON profile-export payload." } },
@@ -294,7 +372,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
   {
     name: "mindvault_search",
     description:
-      "Search the MindVault catalog by keyword and optional filters for price, resource type, verification status, owner, sort, pagination, tags, and listed state. Uses server-side filtering where supported and returns compact resource summaries.",
+      "Search the MindVault catalog by keyword and optional filters for price, resource type, verification status, owner, sort, pagination, tags, and listed state. Uses server-side filtering where supported and returns compact resource summaries. Use nextCursor for pagination; signed cursors expire after 15 minutes and are bound to the active profile and exact filter set. An expired, malformed, or edited cursor returns a structured cursor error with a documented error code. Set bypassCache=true for a fresh per-call read.",
     inputSchema: {
       type: "object",
       properties: { ...catalogFilterInputProperties },
@@ -320,6 +398,11 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           description:
             "The unique resource identifier from mindvault_browse or mindvault_search. Example: 'cm7x8y9z'",
           examples: ["cm7x8y9z", "res-001", "ckx9j2h3f"],
+        },
+        bypassCache: {
+          type: "boolean",
+          description:
+            "Fetch fresh metadata for this call and report cacheStatus=bypassed without changing shared cache policy.",
         },
       },
       required: ["resourceId"],
@@ -361,13 +444,14 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           description:
             "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1). Explicitly confirm this mutation/payment on the public Stellar network.",
         },
+        confirmDestructive: CONFIRM_DESTRUCTIVE_PROPERTY,
       },
       required: ["name", "email"],
     },
     annotations: {
       title: "Register Publisher",
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: false,
     },
   },
@@ -573,16 +657,16 @@ const DEFINED_TOOLS: ToolDefinition[] = [
   {
     name: "mindvault_export_receipts",
     description:
-      "Export receipts for resources this agent has purchased as a schema-versioned document (JSON, RFC 4180 CSV in the envelope's csv field, or Newline-Delimited JSON in the envelope's ndjson field). Filter by resource, network, and date range. Reports a row count and the summed USDC total, so an agent can reconcile spend without re-reading each purchase.",
+      "Export receipts for resources this agent has purchased as a schema-versioned document (JSON, RFC 4180 CSV in the envelope's csv field, or Newline-Delimited JSON / JSON Lines in the envelope's ndjson field). Pass format 'jsonl' as an alias for 'ndjson'. Filter by resource, network, and date range. Reports a row count and the summed USDC total, so an agent can reconcile spend without re-reading each purchase.",
     inputSchema: {
       type: "object",
       properties: {
         format: {
           type: "string",
-          enum: ["json", "csv", "ndjson"],
+          enum: ["json", "csv", "ndjson", "jsonl"],
           description:
-            'Output format. "json" (default) returns the receipts array; "csv" additionally renders the same rows as an RFC 4180 document in the envelope\'s csv field; "ndjson" renders each row as a JSON object on its own line in the envelope\'s ndjson field.',
-          examples: ["json", "csv", "ndjson"],
+            'Output format. "json" (default) returns the receipts array; "csv" additionally renders the same rows as an RFC 4180 document in the envelope\'s csv field; "ndjson" renders each row as a JSON object on its own line in the envelope\'s ndjson field. "jsonl" is an alias for "ndjson" and returns the same envelope.',
+          examples: ["json", "csv", "ndjson", "jsonl"],
         },
         resourceId: {
           type: "string",
@@ -613,6 +697,27 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           description: `Max receipts to export, newest first (1–${RECEIPT_EXPORT_MAX_LIMIT}).`,
           examples: [50, 100],
         },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "Rows to skip from the newest receipt, for resumable paging. The envelope's nextOffset is the value to pass here on the next call.",
+          examples: [0, 500],
+        },
+        fields: {
+          type: "string",
+          description:
+            "Comma-separated subset of row fields to include, in order. Defaults to every field except sensitive ones. Known fields: " +
+            RECEIPT_ROW_FIELDS.join(", ") +
+            ". Selecting a sensitive field (profile) is an explicit opt-in.",
+          examples: ["resourceId,amount,purchasedAt", "resourceId,txHash,explorerUrl"],
+        },
+        includeSensitive: {
+          type: "boolean",
+          description:
+            "When true, keep sensitive fields (profile) in the default field set. Has no effect when fields is given.",
+          examples: [false, true],
+        },
         groupBy: {
           type: "string",
           enum: ["month"],
@@ -626,6 +731,90 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     outputSchema: RECEIPT_EXPORT_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
     annotations: {
       title: "Export Receipts",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_verify_receipt",
+    description:
+      "Verify a payment receipt and return a machine-readable typed validation result for amount, currency, transaction hash, network, and resource identity. Reports valid, invalid, or indeterminate outcomes, handling partial and malformed receipts deterministically without network calls.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        receipt: {
+          type: "object",
+          description:
+            "Payment receipt object to verify (expected fields: amount, currency, txHash, network, resourceId).",
+        },
+        expected: {
+          type: "object",
+          description:
+            "Optional expected field values to match against (amount, currency, txHash, network, resourceId).",
+          properties: {
+            amount: { type: "string", description: "Expected positive decimal USDC amount." },
+            currency: { type: "string", description: "Expected currency code (e.g. USDC)." },
+            txHash: {
+              type: "string",
+              description: "Expected 64-character hexadecimal transaction hash.",
+            },
+            network: {
+              type: "string",
+              description: "Expected network identifier (e.g. stellar:testnet or stellar:pubnet).",
+            },
+            resourceId: { type: "string", description: "Expected resource identifier." },
+          },
+        },
+      },
+      required: ["receipt"],
+    },
+    outputSchema: RECEIPT_VERIFICATION_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Verify Payment Receipt",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_spending_summary",
+    description:
+      "Summarize locally persisted purchase totals (~/.mindvault/purchases.json) for the active wallet profile, grouped by currency and time range using exact decimal arithmetic. Read-only. Filter by network, since, and until (ISO-8601 date or timestamp), and choose groupBy ('day', 'month', or 'none').",
+    inputSchema: {
+      type: "object",
+      properties: {
+        network: {
+          type: "string",
+          description:
+            "Optional. Only include receipts settled on this x402 network id. Example: 'stellar:testnet'",
+          examples: ["stellar:testnet", "stellar:pubnet"],
+        },
+        since: {
+          type: "string",
+          description:
+            "Inclusive lower bound on the purchase time (ISO-8601 date or timestamp; a bare date is read as midnight UTC).",
+          examples: ["2026-08-01", "2026-08-01T12:00:00Z"],
+        },
+        until: {
+          type: "string",
+          description:
+            "Inclusive upper bound on the purchase time (ISO-8601 date or timestamp; a bare date is read as midnight UTC).",
+          examples: ["2026-08-31", "2026-08-31T23:59:59Z"],
+        },
+        groupBy: {
+          type: "string",
+          enum: ["day", "month", "none"],
+          description:
+            'Time-range grouping: "month" (default, YYYY-MM UTC), "day" (YYYY-MM-DD UTC), or "none" (single "all" bucket).',
+          examples: ["month", "day", "none"],
+        },
+      },
+      required: [],
+    },
+    outputSchema: SPENDING_SUMMARY_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Spending Summary",
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
@@ -677,7 +866,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
   {
     name: "mindvault_registry_info",
     description:
-      "Return the on-chain vault-registry contract ID, network passphrase, RPC URL, and the resource fields available for direct Soroban queries. Use this to verify ownership, price, and listing state directly from Stellar without trusting the MindVault API.",
+      "Return the on-chain vault-registry contract ID, network passphrase, RPC URL, resource fields, and schema version negotiation status. The schemaVersion field reports which resource schema versions this client supports, the current version it targets, and the version detected on the deployed contract (or null when the contract is unreachable). Use this to verify ownership, price, and listing state directly from Stellar, and to check schema compatibility before calling mutation tools.",
     inputSchema: { type: "object", properties: {}, required: [] },
     outputSchema: REGISTRY_INFO_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
     annotations: {
@@ -714,6 +903,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           type: "boolean",
           description: "Required for set on mainnet (or set MINDVAULT_ALLOW_MAINNET=1).",
         },
+        confirmPaid: { ...CONFIRM_PAID_PROPERTY },
       },
       required: ["operation"],
     },
@@ -727,8 +917,23 @@ const DEFINED_TOOLS: ToolDefinition[] = [
   {
     name: "mindvault_network_profile",
     description:
-      "Report current Stellar/x402 network configuration (testnet/mainnet), RPC URLs, registry contract ID, and warnings for custom overrides. Use this to verify which network the MCP is connected to and diagnose configuration issues.",
-    inputSchema: { type: "object", properties: {}, required: [] },
+      "Inspect the effective Stellar/x402 configuration without making network calls or changing state. Reports preset versus environment overrides, sanitized endpoints and RPC failover URLs, contract identities, timeout/retry policies, read-only guardrails, and startup diagnostics. Optionally filter the response with sections.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sections: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["network", "endpoints", "contracts", "policies", "diagnostics"],
+          },
+          description:
+            "Optional sections to return: network, endpoints, contracts, policies, diagnostics. Omit for all sections.",
+          examples: [["network", "diagnostics"]],
+        },
+      },
+      required: [],
+    },
     outputSchema: NETWORK_PROFILE_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
     annotations: {
       title: "Network Profile",
@@ -775,6 +980,63 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     outputSchema: CONSISTENCY_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
     annotations: {
       title: "Check Consistency",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_metadata_diff",
+    description:
+      "Compare off-chain resource metadata from the API catalog with the on-chain vault-registry record and report field-level discrepancies. Each compared field (price, metadata pointer, listing status, creator, tags) is reported as match, mismatch, missing_api, or missing_onchain. The response always identifies the comparison sources (API base URL, contract ID) and network so operators know exactly which pair of records they are comparing. Useful for detecting drift after manual edits, failed on-chain sync, or partial publishes. Read-only — does not modify any state.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resourceId: {
+          type: "string",
+          description:
+            "The resource ID to compare between the API catalog and the on-chain vault-registry.",
+          examples: ["swcn98besxpp6t1u8e77fqz3"],
+        },
+      },
+      required: ["resourceId"],
+    },
+    outputSchema: METADATA_DIFF_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Metadata Diff",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_cache_chain_diff",
+    description:
+      "Compare the catalog records held in the offline catalog cache (what browse, search and preview would serve when the API is unreachable) with the on-chain vault-registry. Per resource it reports in_sync, drift, missing_onchain, missing_in_cache, not_found or lookup_failed, and for each drifted resource a field-level diff of price, metadata pointer, listing status, creator and tags. Only snapshots for the active profile, network, contract and API origin are used. Needs no API access; makes one read-only RPC call per resource, at most 50. Returns an overall verdict (in_sync, drift, incomplete, no_cache) and next steps. Read-only.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resourceIds: {
+          type: "array",
+          items: { type: "string", pattern: "^[A-Za-z0-9._-]+$", maxLength: 128 },
+          minItems: 1,
+          maxItems: 50,
+          description:
+            "Compare exactly these resource ids, cached or not. Omit to compare cached resources in id order.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 50,
+          description:
+            "How many cached resources to compare when resourceIds is omitted (default 20).",
+        },
+      },
+      required: [],
+    },
+    outputSchema: CACHE_CHAIN_DIFF_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Cache vs Chain Diff",
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
@@ -840,6 +1102,53 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: "mindvault_contract_event_history",
+    description:
+      "Read the vault-registry contract's Soroban event history for one resource id. Queries getEvents for the configured contract, decodes each event's ScVal topics and payload, and keeps the pages that mention the resource. Pass startLedger for a fresh search or the returned cursor to continue; never pass both. Events are ordered by ledger and event id, and the result reports how many events were scanned, how many matched, and whether more pages remain. Read-only: it never signs or submits a transaction. See docs/contract-event-indexing.md for the event catalog.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resourceId: {
+          type: "string",
+          description:
+            "The resource id to find in registry event topics or payloads, as passed to register and other registry calls.",
+          examples: ["cm7x8y9z", "res-001"],
+        },
+        startLedger: {
+          type: "integer",
+          minimum: 1,
+          description:
+            "First ledger to scan when starting a fresh history search. Omit it when continuing with cursor; mutually exclusive with cursor.",
+          examples: [123456],
+        },
+        cursor: {
+          type: "string",
+          minLength: 1,
+          maxLength: 256,
+          description:
+            "Pagination cursor returned by a previous call. Omit it when starting a fresh search with startLedger; mutually exclusive with startLedger.",
+          examples: ["123456-0000000000"],
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 200,
+          description:
+            "Maximum number of raw contract events to scan per page (default 50, maximum 200). Matched events may be fewer than this limit.",
+          examples: [50],
+        },
+      },
+      required: ["resourceId"],
+    },
+    outputSchema: CONTRACT_EVENT_HISTORY_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Contract Event History",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
     name: "mindvault_registry_list",
     description:
       "List resources registered in the on-chain vault-registry contract with pagination (Soroban list). Returns compact summaries directly from Stellar, not the MindVault API catalog. Use start/limit to page through insertion order; limit is capped at 20 to match the contract. Empty pages return a clear message and next-step hint.",
@@ -873,6 +1182,97 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: "mindvault_registry_creator_page",
+    description:
+      "List one creator's on-chain resources with pagination and optional filters (contract list_by_creator_page_filtered). Returns compact summaries directly from Stellar, not the MindVault API catalog. Filter by listed state, lifecycle state, or both; the filters combine with AND, so a contradictory pair returns an empty page instead of an error. Pass the returned nextCursor back to fetch the next page.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        creator: {
+          type: "string",
+          description:
+            "Stellar public key (G…) whose resources to list. The page covers this creator's inventory only.",
+          examples: ["GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5"],
+        },
+        cursor: {
+          type: "string",
+          description:
+            "Signed cursor from a previous page's nextCursor, valid for 15 minutes. Editing it or reusing it after expiry returns a structured MV_CURSOR_* error. Omit for the first page.",
+          examples: ["eyJ2IjoyLCJrIjoicmVnaXN0cnkifQ"],
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 20,
+          description: "Page size (1–20, default 20). The contract caps higher values at 20.",
+          examples: [20, 10],
+        },
+        listed: {
+          type: "boolean",
+          description:
+            "Filter on the listing projection: true keeps only listed resources, false keeps only unlisted ones. Omit to keep every resource.",
+          examples: [true, false],
+        },
+        state: {
+          type: "string",
+          enum: ["Listed", "Delisted", "Frozen", "Disputed", "Tombstoned"],
+          description:
+            "Filter on the lifecycle state. Omit to keep every state. Tombstoned resources are never returned, so that filter always yields an empty page.",
+          examples: ["Listed", "Frozen"],
+        },
+      },
+      required: ["creator"],
+    },
+    outputSchema: REGISTRY_CREATOR_PAGE_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Registry Creator Page",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_registry_tag_search",
+    description:
+      "Find on-chain resources whose tag starts with a prefix (contract search_by_tag_prefix). The prefix is normalized like a tag (trimmed, lowercased), so ' DATA ' matches 'data'. Returns a bounded page of compact summaries from Stellar, ordered by registration sequence; pass the returned nextCursor back to scan further. An empty prefix matches every tag and therefore returns nothing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prefix: {
+          type: "string",
+          minLength: 1,
+          maxLength: 32,
+          description:
+            "Tag prefix to match, e.g. 'dat' finds 'dataset' and 'data'. Normalized like a tag before matching.",
+          examples: ["dat", "science", "ml-"],
+        },
+        cursor: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "Catalog index to resume from, as returned by a previous page's nextCursor. Omit for the first page.",
+          examples: [0, 20],
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 20,
+          description:
+            "Maximum number of resources to return (1–20, default 20). The contract clamps higher values at 20 and always returns at least one match so the scan keeps making progress.",
+          examples: [20, 10],
+        },
+      },
+      required: ["prefix"],
+    },
+    outputSchema: REGISTRY_TAG_SEARCH_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Registry Tag Search",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
     name: "mindvault_registry_count",
     description:
       "Return on-chain resource counts directly from the vault-registry contract: total registered resources (count), currently listed resources (listed_count), and optionally how many resources a specific creator currently owns (creator_resource_count). Use this to get a quick summary of registry size without paging through all entries.",
@@ -891,6 +1291,68 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     outputSchema: REGISTRY_COUNT_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
     annotations: {
       title: "Registry Count",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    // Batch lookup over the API catalog (#608). Reads go through the same
+    // snapshot fallback as browse/preview, so one unreachable API degrades to
+    // labelled cached answers instead of failing the whole batch.
+    name: "mindvault_batch_catalog_lookup",
+    description:
+      "Look up several catalog resources in one call. Accepts up to 25 resource ids and returns per-id results — status (found, not_found, or cached), reason (live, not_found, or offline_snapshot), title, price, verification status, type, and access URL — plus a missing list for ids the API does not know. A miss is a result, not an error, so one bad id cannot sink the batch. Serves the last cached snapshot (labelled) when the catalog API is unreachable, unless refetch is true. For on-chain registry data use mindvault_registry_lookup instead; for a single fresh id use mindvault_preview.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resourceIds: {
+          type: "array",
+          items: { type: "string" },
+          minItems: 1,
+          maxItems: 25,
+          description:
+            "1–25 resource ids, from mindvault_browse or mindvault_search. A comma-separated string is also accepted. Duplicates are looked up once each.",
+          examples: [["cm7x8y9z", "res-001"]],
+        },
+        refetch: {
+          type: "boolean",
+          description:
+            "When true, skip the offline cache fallback and fail if the catalog API is unreachable. Default false (serve a labelled cached snapshot when offline).",
+        },
+      },
+      required: ["resourceIds"],
+    },
+    outputSchema: BATCH_CATALOG_LOOKUP_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Batch Catalog Lookup",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    // Metadata digest preview (#604): reads the same on-chain pointer as
+    // check_consistency but reports the digest without requiring the resource
+    // to exist in the API catalog.
+    name: "mindvault_preview_metadata_hash",
+    description:
+      "Preview the content digest anchored in a resource's on-chain metadata pointer without buying the resource. Returns the algorithm and canonical digest when present, or a deterministic reason when the pointer is absent, not digest-anchored (a bare URI/CID), or malformed — so an agent can compare expected hashes before purchasing. Pair with mindvault_check_consistency, which compares the same pointer against the API catalog. Accepts the fixed metadata hash format; see docs/mcp-metadata-hash.md.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resourceId: {
+          type: "string",
+          description:
+            "The on-chain resource id to read (from mindvault_browse, mindvault_registry_list, or mindvault_publish). Letters, digits, dot, dash, or underscore.",
+          examples: ["cm7x8y9z", "res-001"],
+        },
+      },
+      required: ["resourceId"],
+    },
+    outputSchema: METADATA_HASH_PREVIEW_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Preview Metadata Hash",
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
@@ -947,6 +1409,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           description:
             "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1). Explicitly confirm this mutation/payment on the public Stellar network.",
         },
+        confirmDestructive: CONFIRM_DESTRUCTIVE_PROPERTY,
       },
       required: [],
     },
@@ -978,9 +1441,9 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     },
     annotations: {
       title: "Back Up State",
-      readOnlyHint: true,
+      readOnlyHint: false,
       destructiveHint: false,
-      idempotentHint: true,
+      idempotentHint: false,
     },
   },
   {
@@ -1047,7 +1510,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
   {
     name: "mindvault_restore_state",
     description:
-      "Restore ~/.mindvault/state.json from an encrypted backup produced by mindvault_backup_state. Validates integrity (wrong passphrase or tampered data fails before any write). Replaces in-memory profiles and re-persists to disk (mode 0600). Existing reset behavior is unchanged.",
+      "Restore ~/.mindvault/state.json from an encrypted backup produced by mindvault_backup_state. Validates integrity (wrong passphrase or tampered data fails before any write), then validates every network identity before anything is merged: each profile's network must be testnet or mainnet and match this server's network, and each wallet's secret key must derive its stored public key. Failures list every offending field (never key material) and leave state unchanged. Replaces in-memory profiles and re-persists to disk (mode 0600). Existing reset behavior is unchanged.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1059,6 +1522,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           type: "string",
           description: "Passphrase used when the backup was created (min 8 characters).",
         },
+        confirmDestructive: CONFIRM_DESTRUCTIVE_PROPERTY,
       },
       required: ["blob", "passphrase"],
     },
@@ -1067,6 +1531,23 @@ const DEFINED_TOOLS: ToolDefinition[] = [
       readOnlyHint: false,
       destructiveHint: true,
       idempotentHint: false,
+    },
+  },
+  {
+    name: "mindvault_server_endpoints",
+    description:
+      "Introspect this MindVault deployment's HTTP API from its published OpenAPI spec (MINDVAULT_URL/openapi.json). Read-only. Returns the discovered endpoints (method, path, operationId, tags, summary), the unique paths, and the spec's title/version, so an agent can learn what the server exposes without guessing URLs.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      required: [],
+    },
+    outputSchema: SERVER_ENDPOINTS_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Server Endpoints",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
     },
   },
   {
@@ -1212,6 +1693,34 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: "mindvault_prepare_ownership_transfer",
+    description:
+      "Build an unsigned ownership transfer transaction for a resource without signing or submitting it on-chain. Returns the unsigned transaction XDR and network passphrase.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resourceId: {
+          type: "string",
+          description: "The resource ID to transfer ownership of. Example: 'cm7x8y9z'",
+          examples: ["cm7x8y9z", "res-001"],
+        },
+        newCreator: {
+          type: "string",
+          description: "The Stellar public key (G… , 56 chars) of the proposed new resource owner.",
+          examples: ["GA6HCMBLTZS5VYYBCATRBRZ3BZJMAFUDKYYF6AH6MVCMGWMRDNSWJPIH"],
+        },
+      },
+      required: ["resourceId", "newCreator"],
+    },
+    outputSchema: PREPARE_OWNERSHIP_TRANSFER_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Prepare Ownership Transfer",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
     name: "mindvault_transfer_ownership",
     description:
       "Transfer ownership of a registered resource on the vault registry contract to a new creator wallet address (G… key). Only the current resource owner may call this.",
@@ -1262,6 +1771,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           description:
             "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1). Explicitly confirm this mutation on the public Stellar network.",
         },
+        confirmPaid: { ...CONFIRM_PAID_PROPERTY },
       },
       required: ["resourceId"],
     },
@@ -1290,6 +1800,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           description:
             "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1). Explicitly confirm this mutation on the public Stellar network.",
         },
+        confirmPaid: { ...CONFIRM_PAID_PROPERTY },
       },
       required: ["resourceId"],
     },
@@ -1384,6 +1895,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
             "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1). Explicitly confirm this mutation on the public Stellar network.",
         },
         confirmPaid: { ...CONFIRM_PAID_PROPERTY },
+        confirmDestructive: CONFIRM_DESTRUCTIVE_PROPERTY,
       },
       required: ["resourceId", "confirm"],
     },
@@ -1449,6 +1961,19 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: "mindvault_state_diagnostics",
+    description:
+      "Report what happened when the local state file (~/.mindvault/state.json) was loaded at startup, and how to recover. When the file was unreadable, not valid JSON, or held no valid profile, it is moved aside to state.json.corrupt-<ms> (never deleted) and the server starts with empty state; this tool returns the reason, the position of a JSON syntax error, where the original was preserved, the encrypted backups and earlier quarantined copies available, and ordered recovery steps. If the file could not be moved aside, writesBlocked is true and the server refuses to save so the damaged file is not overwritten. Read-only; never returns file contents.",
+    inputSchema: { type: "object", properties: {}, required: [] },
+    outputSchema: STATE_DIAGNOSTICS_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "State File Diagnostics",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
     name: "mindvault_check_state_permissions",
     description:
       "Verify the state file (~/.mindvault/state.json) has safe permissions (mode 0600). Warns when the file is world-readable or group-readable, which would expose wallet secret keys and API keys to other system users. Safe by default; run after any manual file operations or environment migration.",
@@ -1467,6 +1992,80 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     inputSchema: { type: "object", properties: {}, required: [] },
     annotations: {
       title: "Registry Health",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_explain_error_code",
+    description:
+      'Explain a vault-registry contract error: what the code means, whether repeating the call can help, and the one step that recovers. A failed Soroban invocation reports only a number, and the number alone cannot say whether to look the resource up, wait for a pause to lift, or stop. Pass exactly one of `code` (the on-chain discriminant) or `name` (e.g. "NotFound"). An unknown code is reported as unknown — with the codes that do exist — instead of being guessed at. Read-only: it explains, it does not act.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        code: {
+          type: "integer",
+          description:
+            "The on-chain error discriminant, e.g. 2 for NotFound or 40 for ContractPaused.",
+          examples: [2, 40],
+        },
+        name: {
+          type: "string",
+          description:
+            'The contract error name instead of its code, e.g. "NotFound" or "ContractPaused".',
+          examples: ["NotFound", "ContractPaused"],
+        },
+      },
+      required: [],
+    },
+    outputSchema: REGISTRY_ERROR_EXPLANATION_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Explain Error Code",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_rpc_health",
+    description:
+      "Check the active profile's Horizon and Soroban RPC endpoints and report latency, network identity, and actionable failure detail. Uses configured timeouts. Never signs or submits transactions. Returns per-endpoint status with latency in milliseconds and the network passphrase/id returned by each endpoint so misconfigurations are visible without inspecting env vars.",
+    inputSchema: { type: "object", properties: {}, required: [] },
+    outputSchema: RPC_HEALTH_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "RPC Health",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_upstream_health",
+    description:
+      "Operator health probe for every configured upstream: the MindVault API, Horizon, Soroban RPC and the sponsored account service. Each is probed once, with no retries, and all in parallel. For each upstream it reports status (ok, degraded, down, not_configured, skipped), HTTP status, latency in milliseconds, the network passphrase that Horizon and Soroban RPC report and whether it matches the configured network, and a suggested action. The overall verdict is healthy, degraded or unhealthy; unhealthy means the API, Horizon or Soroban RPC is unreachable or not configured. URLs are shown without credentials or query strings. Never signs, pays or creates accounts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        upstreams: {
+          type: "array",
+          items: { type: "string", enum: ["api", "horizon", "soroban_rpc", "sponsored_account"] },
+          minItems: 1,
+          maxItems: 4,
+          description: "Probe only these upstreams. Omit to probe all of them.",
+        },
+        timeoutMs: {
+          type: "integer",
+          minimum: 100,
+          maximum: 30000,
+          description: "Per-upstream timeout in milliseconds (default 5000).",
+        },
+      },
+      required: [],
+    },
+    outputSchema: UPSTREAM_HEALTH_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Upstream Health Probe",
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
@@ -1523,7 +2122,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
   {
     name: "mindvault_import_wallet",
     description:
-      "Import an existing Stellar wallet by providing a secret key (or reading MINDVAULT_AGENT_SECRET from the environment). Validates the key, optionally persists it to the active profile (or a named profile), and never logs the secret. Use this to restore a wallet from backup or connect to an existing identity.",
+      "Import an existing Stellar wallet by providing a secret key (or reading MINDVAULT_AGENT_SECRET from the environment). Two-step: the first call (without confirm) derives the public address and displays it with the target profile and network binding, but writes nothing. Pass confirm: true to save. The secret key is never returned in any response. Use this to restore a wallet from backup or connect to an existing identity.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1538,17 +2137,18 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           description: "Optional profile name to import into. Defaults to the active profile.",
           examples: ["testnet", "mainnet-publisher"],
         },
-        persist: {
+        confirm: {
           type: "boolean",
           description:
-            "When true (default), save the imported wallet to the state file. When false, validate only and return the public key without writing to disk.",
-          examples: [true, false],
+            "Must be true to persist the wallet. Without it the tool derives and displays the address but writes nothing, so the agent can verify the address before committing.",
+          examples: [true],
         },
         confirmMainnet: {
           type: "boolean",
           description:
             "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1). Explicitly confirm this mutation on the public Stellar network.",
         },
+        confirmDestructive: CONFIRM_DESTRUCTIVE_PROPERTY,
       },
       required: [],
     },
@@ -1556,7 +2156,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     annotations: {
       title: "Import Wallet",
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: false,
     },
   },
@@ -1578,13 +2178,14 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           description:
             "Required on mainnet (or set MINDVAULT_ALLOW_MAINNET=1). Explicitly confirm this mutation on the public Stellar network.",
         },
+        confirmDestructive: CONFIRM_DESTRUCTIVE_PROPERTY,
       },
       required: [],
     },
     annotations: {
       title: "Rotate Publisher Key",
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: false,
     },
   },
@@ -1634,12 +2235,12 @@ const DEFINED_TOOLS: ToolDefinition[] = [
   {
     name: "mindvault_recover_catalog_cache",
     description:
-      "Attempt a catalog stale-cache recovery: requests the MCP to refresh or re-fetch catalog index data and provides recovery guidance. Useful when browse results appear stale.",
+      "Catalog stale-cache recovery guidance: explains how to refresh catalog index data when browse results appear stale. Read-only; it does not invalidate or re-fetch anything itself.",
     inputSchema: { type: "object", properties: {}, required: [] },
     outputSchema: RECOVER_CACHE_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
     annotations: {
       title: "Recover Catalog Cache",
-      readOnlyHint: false,
+      readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
     },
@@ -1649,15 +2250,21 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     // defined here, so the generated tool reference never listed it (#596).
     name: "mindvault_publish_status",
     description:
-      "Poll a published resource's verification and on-chain sync status. Returns verificationStatus (pending, verified, rejected, skipped), listed, onchainStatus, onchainTxHash, and optional verification details. Pass wait: true to poll until verification settles or timeoutMs elapses. Deterministic errors for missing resourceId and 404s.",
+      "Poll a published resource's verification and on-chain sync status. Returns verificationStatus (pending, verified, rejected, skipped), listed, onchainStatus, onchainTxHash, and optional verification details, plus the publish's operationId. Pass resourceId, or the operationId from mindvault_publish to resume polling after a reconnect or restart. Pass wait: true to poll until verification settles or timeoutMs elapses. Deterministic errors for a missing or unknown id and 404s.",
     inputSchema: {
       type: "object",
       properties: {
         resourceId: {
           type: "string",
           description:
-            "The resource ID from mindvault_publish (or browse/search). Example: 'cm7x8y9z'",
+            "The resource ID from mindvault_publish (or browse/search). Required unless operationId is given. Example: 'cm7x8y9z'",
           examples: ["cm7x8y9z", "res-001", "swcn98besxpp6t1u8e77fqz3"],
+        },
+        operationId: {
+          type: "string",
+          description:
+            "The operationId returned by mindvault_publish or a previous mindvault_publish_status call. Resolves to the same resource on the network and API it was issued for; refused on any other. Does not expire. Use instead of resourceId to resume polling.",
+          examples: ["pubop1.Y203eDh5OXo.b31b1f387d53f169"],
         },
         wait: {
           type: "boolean",
@@ -1677,7 +2284,7 @@ const DEFINED_TOOLS: ToolDefinition[] = [
           examples: [1000, 2000, 5000],
         },
       },
-      required: ["resourceId"],
+      required: [],
     },
     outputSchema: PUBLISH_STATUS_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
     annotations: {
@@ -1688,11 +2295,81 @@ const DEFINED_TOOLS: ToolDefinition[] = [
     },
   },
   {
+    name: "mindvault_verify_publisher",
+    description:
+      "Check whether a Stellar wallet is registered as a MindVault publisher and whether the active profile has a usable publisher API key for that wallet. Read-only: queries the public publisher lookup and the authenticated publisher profile when a key is present, and never returns the key. Omit walletAddress to check the active profile wallet.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        walletAddress: {
+          type: "string",
+          description:
+            "Optional Stellar public key (G...) to verify. Defaults to the active profile wallet.",
+          examples: ["GABC..."],
+        },
+      },
+      required: [],
+    },
+    outputSchema: PUBLISHER_VERIFICATION_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Verify Publisher",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_subscribe_resource",
+    description:
+      "Watch a resource's price, verificationStatus, and listed metadata for changes. Returns the latest snapshot and detected changes, plus an opaque cursor. Pass that cursor on a later call to resume after a disconnect and report changes that happened while away; cursors are bound to the resource, profile, network, contract, and API origin. Read-only; it polls the public resource endpoint and never mutates state.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        resourceId: {
+          type: "string",
+          description:
+            "Resource id to watch, from mindvault_browse, mindvault_search, or mindvault_preview. Example: 'cm7x8y9z'",
+          examples: ["cm7x8y9z", "res-001"],
+        },
+        cursor: {
+          type: "string",
+          description:
+            "Signed cursor from a previous mindvault_subscribe_resource call, valid for 15 minutes. Resumes from the last observed state; an expired or edited cursor returns a structured MV_CURSOR_* error. Omit to start a new subscription.",
+        },
+        wait: {
+          type: "boolean",
+          description:
+            "When true, poll until timeoutMs elapses. Default false (single check). Cursor reporting works in either mode.",
+        },
+        timeoutMs: {
+          type: "number",
+          description:
+            "Max wait time in milliseconds when wait is true (default 120000, max 600000). 0 returns after the first poll.",
+          examples: [0, 30000, 120000],
+        },
+        intervalMs: {
+          type: "number",
+          description:
+            "Delay between polls in milliseconds when wait is true (default 5000, min 1000).",
+          examples: [1000, 5000, 10000],
+        },
+      },
+      required: ["resourceId"],
+    },
+    outputSchema: RESOURCE_SUBSCRIPTION_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Subscribe Resource",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
     // As with mindvault_publish_status: advertised from index.ts only, so it
     // was invisible to the generated docs and the schema snapshots (#596).
     name: "mindvault_purchase_history",
     description:
-      "List locally persisted purchase receipts from successful mindvault_buy calls (~/.mindvault/purchases.json). Read-only. Filter by resourceId and network (exact match), or search resource ids and titles with a case-insensitive query. Filters can be combined. Returns newest first. Each receipt includes a pre-resolved explorerUrl for the settlement transaction (null when no txHash was recorded) — no external join is needed. To check live on-chain settlement status, pass the receipt's txHash to mindvault_tx_status.",
+      "List locally persisted purchase receipts from successful mindvault_buy calls (~/.mindvault/purchases.json). Read-only. Filter by resourceId and network (exact match), or search resource ids and titles with a case-insensitive query. Filters can be combined. Pass idempotencyKey to resolve a purchase attempt whose response was lost before a receipt arrived: returns status 'unknown'/'pending'/'settled'/'failed' for that key (profile-scoped). Returns newest first. Each receipt includes a pre-resolved explorerUrl for the settlement transaction (null when no txHash was recorded) — no external join is needed. To check live on-chain settlement status, pass the receipt's txHash to mindvault_tx_status.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1713,12 +2390,63 @@ const DEFINED_TOOLS: ToolDefinition[] = [
             "Optional case-insensitive text search across receipt resource ids and titles.",
           examples: ["stellar", "res-001"],
         },
+        idempotencyKey: {
+          type: "string",
+          description:
+            "Optional. Client idempotency key sent with mindvault_buy to resolve a purchase whose response was lost before a receipt arrived. Profile-scoped.",
+          examples: ["buy:cm7x8y9z:9f3b..."],
+        },
       },
       required: [],
     },
     outputSchema: PURCHASE_HISTORY_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
     annotations: {
       title: "Purchase History",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_publish_batch_preview",
+    description:
+      "Validate up to 10 batch-publish items offline before signing or paying. Checks each title, description, positive USDC price, and public http(s) external URL with the same rules mindvault_publish_batch uses, and returns a deterministic per-item report. Read-only and local: no network calls, wallet access, payments, or on-chain writes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          description: `Resources to validate (1–${PUBLISH_BATCH_PREVIEW_MAX_ITEMS} items). Each item may include title, description, price, and externalUrl.`,
+          items: {
+            type: "object",
+            properties: {
+              title: { type: "string", description: "Resource title (1–256 characters)." },
+              description: {
+                type: "string",
+                description: "Optional description (max 2048 characters).",
+              },
+              price: {
+                type: "string",
+                description: "Price in USDC as a positive decimal string, e.g. '5.00'.",
+                examples: ["1.00", "5.00", "10.00"],
+              },
+              externalUrl: {
+                type: "string",
+                description: "Public http(s) URL buyers receive after payment.",
+                examples: ["https://example.com/data.json"],
+              },
+            },
+            required: ["title", "price", "externalUrl"],
+          },
+          minItems: 1,
+          maxItems: PUBLISH_BATCH_PREVIEW_MAX_ITEMS,
+        },
+      },
+      required: ["items"],
+    },
+    outputSchema: PUBLISH_BATCH_PREVIEW_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Preview Batch Publish",
       readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
@@ -1778,6 +2506,148 @@ const DEFINED_TOOLS: ToolDefinition[] = [
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: false,
+    },
+  },
+  {
+    name: "mindvault_onchain_preflight",
+    description:
+      "Check the configured vault-registry contract ID, Stellar network, x402 network, and supported resource schema versions before enabling on-chain MCP tools. Purely local and read-only — no network calls — and returns an actionable remediation per mismatch. Publish/register setup flows run the same checks and fail fast on a malformed contract ID or unrecognized STELLAR_NETWORK.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        requestedSchemaVersion: {
+          type: "integer",
+          description:
+            "Resource schema version the caller intends to use. Omit to only report the supported set without a verdict.",
+          examples: [7, 6],
+        },
+      },
+      required: [],
+    },
+    outputSchema: ONCHAIN_PREFLIGHT_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "On-chain Preflight",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_verify_deployment",
+    description:
+      "Generate a read-only registry deployment verification report: compare the configured Stellar network, contract ID, on-chain contract version, resource schema version, and deployed WASM hash against an expected deployment manifest. Returns one machine-readable entry per mismatch with a remediation. Never signs or submits a transaction and requires no wallet.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        manifest: DEPLOYMENT_MANIFEST_INPUT_SCHEMA as unknown as Record<string, unknown>,
+      },
+      required: [],
+    },
+    outputSchema: DEPLOYMENT_VERIFICATION_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Verify Registry Deployment",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_migration_preview",
+    description:
+      "Preview a state-schema migration before it is applied to saved wallet profiles: which stored fields will change (redacted), which state schema version the migration targets, whether a pre-migration backup snapshot will be created, and how the prior state is restored if applying the write fails. Read-only — it never writes, moves, or quarantines anything.",
+    inputSchema: { type: "object", properties: {}, required: [] },
+    outputSchema: MIGRATION_PREVIEW_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Migration Preview",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_support_bundle",
+    description:
+      "Export a redacted support bundle scoped to a single incident for a support ticket: the audit-log entries and request traces carrying the incident's correlation ID, the metrics snapshot, and a profile summary (public keys only). Wallet secrets, API keys, and unrelated user data never enter the bundle; public keys and contract ids are kept so network mismatches stay visible. Local and read-only, no network calls.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        incidentId: {
+          type: "string",
+          minLength: 1,
+          description:
+            "Correlation ID (mv-…) of the failing tool call, from the audit log or the agent's transcript. The bundle includes only entries matching this id; a blank value is rejected.",
+          examples: ["mv-01hq7x9k2m4p6r8t0v2w4y6a8c"],
+        },
+        auditLines: {
+          type: "integer",
+          minimum: 0,
+          maximum: SUPPORT_BUNDLE_MAX_AUDIT_LINES,
+          description: `Matched audit-log entries to include from the end of MINDVAULT_AUDIT_LOG_FILE (0–${SUPPORT_BUNDLE_MAX_AUDIT_LINES}, default ${SUPPORT_BUNDLE_DEFAULT_AUDIT_LINES}). 0 omits the section.`,
+          examples: [50, 200],
+        },
+      },
+      required: ["incidentId"],
+    },
+    outputSchema: SUPPORT_BUNDLE_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Export Support Bundle",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+    },
+  },
+  {
+    name: "mindvault_query_audit_log",
+    description:
+      "Query the operator-configured JSONL audit log by time range, tool name, and outcome. Reads only the latest bounded window (at most 1 MiB) and returns at most 500 redacted entries in file order, with a nextOffset for paging. The log path is never an argument — only MINDVAULT_AUDIT_LOG_FILE is consulted — so an agent cannot use this tool to read arbitrary local files. Local and read-only, no network calls.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        since: {
+          type: "string",
+          description: "Inclusive lower bound on the entry timestamp (ISO-8601).",
+          examples: ["2026-11-20T00:00:00Z"],
+        },
+        until: {
+          type: "string",
+          description: "Inclusive upper bound on the entry timestamp (ISO-8601).",
+          examples: ["2026-11-21T00:00:00Z"],
+        },
+        tool: {
+          type: "string",
+          description: "Match only entries emitted by this tool name.",
+          examples: ["mindvault_publish"],
+        },
+        outcome: {
+          type: "string",
+          enum: ["start", "success", "error"],
+          description:
+            'Match only entries with this audit status ("start", "success", or "error").',
+          examples: ["error"],
+        },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "Entries to skip from the matching set. Use the previous result's nextOffset.",
+          examples: [0, 50],
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: MAX_AUDIT_QUERY_RESULTS,
+          description: `Max entries to return (1–${MAX_AUDIT_QUERY_RESULTS}, default 50).`,
+          examples: [50, 100],
+        },
+      },
+      required: [],
+    },
+    outputSchema: AUDIT_QUERY_OUTPUT_SCHEMA as unknown as Record<string, unknown>,
+    annotations: {
+      title: "Query Audit Log",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
     },
   },
 ];

@@ -19,6 +19,7 @@
  * prettier-formatted output and the generator writes that form as well.
  */
 
+import { PROMPT_DEFINITIONS } from "./prompts.js";
 import type { ToolDefinition } from "./tools.js";
 
 /** Paths are relative to the repository root. */
@@ -35,19 +36,47 @@ export const REGENERATE_COMMAND = "pnpm --filter @mindvault/mcp generate-tool-do
  * rather than a single flat list.
  */
 export function groupOf(name: string): string {
-  if (["mindvault_setup_wallet", "mindvault_wallet_info", "mindvault_import_wallet"].includes(name))
+  if (
+    [
+      "mindvault_setup_wallet",
+      "mindvault_wallet_info",
+      "mindvault_wallet_allowance",
+      "mindvault_import_wallet",
+      "mindvault_repair_sponsored_account",
+      "mindvault_wallet_balances",
+    ].includes(name)
+  )
     return "Wallet";
   if (
-    ["mindvault_use_profile", "mindvault_list_profiles", "mindvault_export_profiles", "mindvault_import_profiles"].includes(name)
+    [
+      "mindvault_use_profile",
+      "mindvault_list_profiles",
+      "mindvault_export_profiles",
+      "mindvault_import_profiles",
+      "mindvault_switch_network_profile",
+    ].includes(name)
   )
     return "Profiles";
-  if (["mindvault_browse", "mindvault_search", "mindvault_preview"].includes(name))
+  if (
+    [
+      "mindvault_metadata_diff",
+      "mindvault_browse",
+      "mindvault_search",
+      "mindvault_preview",
+      "mindvault_batch_catalog_lookup",
+      "mindvault_preview_metadata_hash",
+      "mindvault_prewarm_catalog",
+      "mindvault_subscribe_resource",
+    ].includes(name)
+  )
     return "Catalog";
   if (
     [
       "mindvault_register",
       "mindvault_publish",
       "mindvault_publish_status",
+      "mindvault_publish_batch",
+      "mindvault_publish_batch_preview",
       "mindvault_buy",
       "mindvault_buy_lease",
       "mindvault_lease_status",
@@ -61,7 +90,14 @@ export function groupOf(name: string): string {
       "mindvault_set_price",
       "mindvault_set_tags",
       "mindvault_transfer_ownership",
+      "mindvault_prepare_ownership_transfer",
       "mindvault_set_listed",
+      "mindvault_accept_transfer",
+      "mindvault_cancel_transfer",
+      "mindvault_pending_transfer",
+      "mindvault_terms",
+      "mindvault_freeze",
+      "mindvault_royalty",
     ].includes(name)
   )
     return "On-chain Management";
@@ -69,21 +105,48 @@ export function groupOf(name: string): string {
     [
       "mindvault_registry_info",
       "mindvault_registry_lookup",
+      "mindvault_contract_event_history",
       "mindvault_registry_list",
       "mindvault_registry_health",
+      "mindvault_cache_chain_diff",
+      "mindvault_upstream_health",
+      "mindvault_registry_count",
+      "mindvault_registry_creator_page",
+      "mindvault_registry_tag_search",
       "mindvault_check_consistency",
       "mindvault_check_bindings",
       "mindvault_tx_status",
+      "mindvault_onchain_preflight",
+      "mindvault_verify_deployment",
+      "mindvault_explain_error_code",
+      "mindvault_rpc_health",
+      "mindvault_verify_attestation",
+      "mindvault_resource_provenance",
+      "mindvault_resource_change_log",
+      "mindvault_fee_config",
+      "mindvault_verify_publisher",
     ].includes(name)
   )
     return "Registry & Diagnostics";
-  if (["mindvault_purchase_history", "mindvault_export_receipts"].includes(name)) return "Receipts";
+  if (
+    [
+      "mindvault_purchase_history",
+      "mindvault_export_receipts",
+      "mindvault_verify_receipt",
+      "mindvault_spending_summary",
+    ].includes(name)
+  ) {
+    return "Receipts";
+  }
   if (
     [
       "mindvault_backup_state",
       "mindvault_restore_state",
       "mindvault_reset",
       "mindvault_check_state_permissions",
+      "mindvault_state_diagnostics",
+      "mindvault_migration_preview",
+      "mindvault_compare_state_backup",
     ].includes(name)
   )
     return "State Management";
@@ -95,6 +158,11 @@ export function groupOf(name: string): string {
       "mindvault_rotate_publisher_key",
       "mindvault_verify_install",
       "mindvault_debug_bundle",
+      "mindvault_support_bundle",
+      "mindvault_query_audit_log",
+      "mindvault_client_config",
+      "mindvault_mainnet_banner",
+      "mindvault_server_endpoints",
     ].includes(name)
   )
     return "Operations";
@@ -166,6 +234,19 @@ export function renderToolReference(tools: readonly ToolDefinition[]): string {
     lines.push("");
   }
 
+  lines.push(
+    "## Prompts",
+    "",
+    "| Prompt | Description | Required arguments |",
+    "| --- | --- | --- |",
+  );
+  for (const prompt of PROMPT_DEFINITIONS) {
+    const required = prompt.arguments.filter((argument) => argument.required);
+    lines.push(
+      `| \`${prompt.name}\` | ${escapeCell(prompt.description)} | ${required.map((argument) => `\`${argument.name}\``).join(", ")} |`,
+    );
+  }
+  lines.push("");
   lines.push("---", "");
   lines.push(`_This file was generated from \`mcp/src/tools.ts\` — ${tools.length} tools._`, "");
 

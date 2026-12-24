@@ -1,16 +1,20 @@
-#!/usr/bin/env node
-/**
- * MindVault MCP Server
- * Exposes vault tools to AI agents via the Model Context Protocol.
- */
-
+import { createLimitedRegistryClient } from "./upstreamStellar.js";
+import {
+  limitPaymentPayload,
+  limitUpstreamFetch,
+  withUpstreamSlot,
+} from "./upstreamConcurrency.js";
+import { randomUUID } from "node:crypto";
 import {
   checkContractBindings,
   createRegistryClient,
   getAttestationHash,
   Errors as RegistryErrors,
   listResources,
+  type CatalogPage,
+  type IdPage,
   type Resource,
+  type ResourceState,
 } from "@mindvault/registry-client";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -32,6 +36,7 @@ import {
   signAndSendTracked,
   submittedUnconfirmedResult,
 } from "./submittedTransaction.js";
+import { txPhaseFields } from "./txPhases.js";
 import {
   SERVER_STATUS_URI,
   createServerStatusWatcher,
@@ -42,8 +47,10 @@ import {
 import { PROMPT_DEFINITIONS, getPrompt } from "./prompts.js";
 import {
   createProgressEmitter,
+  resolveProgressMinIntervalMs,
   scopeProgressToRequest,
   sequenceProgressNotifications,
+  throttleProgressEmitter,
 } from "./progress.js";
 import { truncateResponse } from "./truncation.js";
 import { applyPreviewLimits, serializePreview } from "./previewLimits.js";
@@ -60,13 +67,24 @@ import {
   assertMainnetMutationAllowed,
   formatMainnetBanner,
   formatMainnetDiagnostics,
+  isTruthyConfirm,
   mainnetAllowedFromEnv,
 } from "./mainnetGuardrails.js";
 import {
   assertPaidOperationConfirmed,
   formatPaidConfirmationDiagnostics,
 } from "./paidOperations.js";
+import {
+  assertDestructiveOperationConfirmed,
+  formatDestructiveConfirmationDiagnostics,
+} from "./destructiveOperations.js";
 import { assertToolAllowedInReadOnlyMode, readOnlyModeEnabled } from "./readOnlyMode.js";
+import { assertToolAllowedInAllowlist } from "./toolAllowlist.js";
+import {
+  LOCAL_VALIDATION_OUTPUT_SCHEMA,
+  localValidationEnabled,
+  localValidationOutcome,
+} from "./localValidation.js";
 import {
   createMetricsRecorder,
   measureTool,
@@ -82,8 +100,10 @@ import {
   createMockFetch,
   mockEnabledFromEnv,
   mockRegistryCount,
+  mockRegistryCreatorPage,
   mockRegistryLookup,
   mockRegistryList,
+  mockRegistryTagSearch,
   mockUpdateMetadata,
   mockSetPrice,
   mockTransferOwnership,
@@ -92,30 +112,56 @@ import {
   mockSetListed,
   mockSetTags,
 } from "./mock.js";
-import { purchaseHistoryTool, recordPurchase } from "./purchaseHistory.js";
+import {
+  listPurchases,
+  loadPurchaseHistory,
+  purchaseHistoryTool,
+  purchaseStatusOf,
+  recordPurchase,
+} from "./purchaseHistory.js";
 import { Mutex } from "./mutex.js";
 import { exportReceiptsTool } from "./receipts.js";
+import { queryAuditLogTool } from "./auditQuery.js";
+import { previewPublishBatch } from "./publishBatchPreview.js";
+import { spendingSummaryTool } from "./spendingSummary.js";
 import { debugBundleTool } from "./debugBundle.js";
+import { onchainPreflightTool } from "./onchainPreflight.js";
+import { deploymentVerificationTool } from "./deploymentVerification.js";
+import { applyMigratedState, migrationPreviewTool } from "./stateMigrationPreview.js";
+import { supportBundleTool } from "./supportBundle.js";
+import { applyRetentionPolicies } from "./retention.js";
 import { exportReceiptsToolWithTimeout } from "./receipts.js";
+import { verifyPaymentReceipt, type PaymentReceiptExpectations } from "./receiptVerification.js";
 import { normalizeToolResult, outcomeText, type ToolOutcome } from "./toolResult.js";
+import { buildNetworkProfile, type NetworkProfile } from "./networkProfile.js";
 import { advertisedTools, hasOutputSchema, outputSchemaFor } from "./toolSurface.js";
 import { enforceOutputContract } from "./outputValidation.js";
-import { dryRunPublish, dryRunBuy } from "./dryRun.js";
+import { dryRunPublish, dryRunBuy, type DryRunPublishLive } from "./dryRun.js";
+import { correlationHeaders } from "./correlation.js";
 import { initAuditLogging } from "./auditLog.js";
 import { REGISTRY_LIST_DEFAULT_LIMIT, REGISTRY_LIST_DEFAULT_START } from "./registryPagination.js";
+import { checkRegistrySchema, CURRENT_RESOURCE_SCHEMA_VERSION } from "./registrySchema.js";
+import {
+  assertToolTimeoutOverridesWithinDeadline,
+  resolveTransportTimeoutMax,
+} from "./toolTimeoutOverrides.js";
+import { decodeIdCursor, encodeIdCursor, type IdCursor } from "./registryIdCursor.js";
 import {
   flag,
+  optionalFlag,
   optionalInt,
   optionalString,
   requiredString,
   requiredTagArray,
   TOOL_ARGUMENT_SPECS,
   TOOLS_WITHOUT_ARG_VALIDATION,
+  ToolValidationError,
   UnknownToolError,
   requiredStringArray,
   validateToolArgs,
   type ValidatedArgs,
 } from "./validation.js";
+import { explainRegistryError } from "./registryErrorGuidance.js";
 import {
   DEFAULT_PROFILE,
   isValidProfileName,
@@ -138,6 +184,11 @@ import {
   type PublishStatusFetch,
 } from "./publishStatus.js";
 import {
+  publishOperationId,
+  publishStatusTarget,
+  type PublishOperationScope,
+} from "./publishOperation.js";
+import {
   normalizeIntervalMs as normalizeResourceIntervalMs,
   normalizeTimeoutMs as normalizeResourceTimeoutMs,
   normalizeWaitFlag as normalizeResourceWaitFlag,
@@ -145,20 +196,29 @@ import {
   type ResourceProgressReporter,
   type ResourceSubscriptionSnapshot,
 } from "./resourceSubscriptionTool.js";
+import { verifyPublisherStatus } from "./publisherStatus.js";
 import { type ApiResponse } from "./apiResponse.js";
 import { readBoundedResponse, resolveMaxResponseBytes } from "./responseSize.js";
+import { parseUpstreamErrorBody, responseHeaderBag } from "./malformedResponse.js";
 import { safeErrorMessage, safeLog } from "./redaction.js";
 import {
   assertAutoPaymentWithinCeiling,
   assertTransactionFeeWithinCeiling,
+  assertChallengePriceWithinCeiling,
+  PriceChangedCeilingError,
+  readPaymentCeiling,
 } from "./paymentCeiling.js";
 import {
+  USDC_DECIMALS,
+  checkUsdcAmountInput,
   compareUsdc,
   normalizeUsdcBalance,
   stroopsToUsdc,
   trimUsdc,
   usdcToStroops as toStroops,
 } from "./usdcAmount.js";
+import { buildWalletAllowanceSummary, formatWalletAllowanceSummary } from "./walletAllowance.js";
+import { findCanonicalUsdc } from "./usdcIdentity.js";
 import { signMutatingHeaders } from "./requestSignature.js";
 import {
   exportStateFile,
@@ -169,6 +229,22 @@ import {
   quarantineStateFile,
   writeAtomically,
 } from "./stateBackup.js";
+import {
+  buildStateDiagnostics,
+  formatStateDiagnostics,
+  jsonErrorPosition,
+  listRecoveryArtifacts,
+  safeJsonErrorDetail,
+  STATE_LOAD_REASON_TEXT,
+  type StateLoadDiagnostics,
+  type StateLoadReason,
+} from "./stateRecovery.js";
+import {
+  compareCacheWithChain,
+  formatCacheChainDiff,
+  type OnchainLookupResult,
+} from "./cacheChainDiff.js";
+import { formatUpstreamProbe, probeUpstreams, type UpstreamId } from "./upstreamProbe.js";
 import { provenanceChain, recordResourceHistory, resourceChangeLog } from "./resourceHistory.js";
 import { logger } from "./logger.js";
 import {
@@ -180,7 +256,7 @@ import {
   type TransactionLookup,
 } from "./settlement.js";
 import { publisherTerms } from "./tools/state.js";
-import { batchCatalogLookupOutcome, previewMetadataHashOutcome } from "./tools/registry.js";
+import { metadataDiff, previewMetadataHashOutcome } from "./tools/registry.js";
 import { mockVerifyAttestation } from "./mock.js";
 import { formatResetPreview, isResetConfirmed, type ResetScope } from "./resetGuard.js";
 import { verifyInstall, formatVerifyInstall } from "./verifyInstall.js";
@@ -193,6 +269,7 @@ import {
   type TimeoutService,
 } from "./httpTimeout.js";
 import { resolveToolTimeouts, timeoutForTool } from "./toolTimeoutOverrides.js";
+import { resolveProxyConfig, withProxy } from "./proxy.js";
 import {
   describeRetryPolicy,
   formatRetryLog,
@@ -200,6 +277,8 @@ import {
   isRetryableStatus,
   retryAfterDelay,
   retryPolicyFromEnv,
+  retryBudgetFromEnv,
+  runWithRetryBudget,
   withRetry,
   type RetryAttemptInfo,
 } from "./retry.js";
@@ -222,7 +301,7 @@ import {
   sanitizeServiceUrl,
   SPONSORED_CREATE_PATH,
 } from "./sponsoredDiagnostics.js";
-import { describeMetadataPointerHash, parseMetadataHash } from "./metadataHash.js";
+import { parseMetadataHash } from "./metadataHash.js";
 import {
   checkWalletIntegrity,
   sponsoredWalletIntegrityError,
@@ -246,12 +325,36 @@ import {
   catalogCacheLabel,
   type CatalogFallbackReason,
   getCatalogSnapshot,
+  listCachedRecords,
   getPreviewSnapshot,
   recordCatalogSnapshot,
   recordPreviewSnapshot,
+  clearCatalogCache,
+  type CatalogCacheContext,
 } from "./catalogCache.js";
-import { publishBatch, type BatchPublishItem } from "./tools/publish.js";
+import { resetRegistrySchemaCache } from "./registrySchema.js";
+import { createCatalogCursor, resolveCatalogCursor } from "./catalogCursor.js";
+import { cursorMappedError } from "./cursorToken.js";
+import {
+  acceptTransfer,
+  cancelTransfer,
+  prepareOwnershipTransfer,
+  publishBatch,
+  type BatchPublishItem,
+} from "./tools/publish.js";
 import { buyLease, leaseStatus } from "./tools/leases.js";
+import {
+  _setAgentWallet as _setAgentWalletRuntime,
+  _setAgentApiKey as _setAgentApiKeyRuntime,
+  _resetProfiles as _resetProfilesRuntime,
+  setActiveProfileName as setActiveProfileNameRuntime,
+} from "./runtime.js";
+import {
+  CONTRACT_EVENT_HISTORY_DEFAULT_LIMIT,
+  contractEventHistoryOutcome,
+} from "./contractEventHistory.js";
+
+export { acceptTransfer, cancelTransfer };
 
 // ── Config ────────────────────────────────────────────────────────────────────
 
@@ -271,6 +374,19 @@ let HORIZON_URL = initialConfig.horizonUrl;
 let SOROBAN_RPC_URL = initialConfig.sorobanRpcUrl;
 const PLATFORM_WALLET_ADDRESS = initialConfig.platformWalletAddress;
 
+function catalogCacheContext(): CatalogCacheContext {
+  return {
+    profile: activeProfileName,
+    network: STELLAR_NETWORK,
+    contractId: REGISTRY_CONTRACT_ID,
+    apiOrigin: new URL(BASE_URL).origin,
+  };
+}
+
+function catalogCacheKey(url: string): string {
+  return url;
+}
+
 function applyNetworkConfig(network: "testnet" | "mainnet"): void {
   process.env.STELLAR_NETWORK = network;
   const next = buildConfig(process.env);
@@ -289,7 +405,11 @@ function applyNetworkConfig(network: "testnet" | "mainnet"): void {
 // the validation result rather than exiting; the fail-fast decision stays here.
 // Warnings are printed but non-fatal; any error stops the server. Skipped under
 // tests and in mock mode so unit runs and offline local development never exit.
-if (!process.env.VITEST && !mockEnabledFromEnv(process.env)) {
+if (
+  !process.env.VITEST &&
+  !localValidationEnabled(process.env) &&
+  !mockEnabledFromEnv(process.env)
+) {
   const startup = resolveConfig(process.env);
   if (startup.report) console.error(startup.report);
   if (!startup.ok) process.exit(1);
@@ -310,14 +430,20 @@ export function _setMockMode(on: boolean): void {
   if (on) process.env.MINDVAULT_MOCK = "1";
   else delete process.env.MINDVAULT_MOCK;
 }
-const httpFetch: typeof fetch = MOCK
-  ? createMockFetch(() => currentWallet()?.publicKey)
-  : (input, init) => fetch(input as RequestInfo | URL, init);
+const PROXY_CONFIG = resolveProxyConfig(process.env);
+const httpFetch = limitUpstreamFetch(
+  MOCK
+    ? createMockFetch(() => currentWallet()?.publicKey)
+    : withProxy((input, init) => fetch(input as RequestInfo | URL, init), PROXY_CONFIG),
+);
 
 const TIMEOUTS = resolveTimeouts(process.env);
-const TOOL_TIMEOUTS = resolveToolTimeouts(process.env).overrides;
+const toolTimeoutsResult = resolveToolTimeouts(process.env);
+const TOOL_TIMEOUTS = toolTimeoutsResult.overrides;
+assertToolTimeoutOverridesWithinDeadline(TOOL_TIMEOUTS, resolveTransportTimeoutMax(process.env));
 
 const RETRY_POLICY = retryPolicyFromEnv(process.env);
+const TOOL_RETRY_BUDGET = retryBudgetFromEnv(process.env);
 
 const USER_AGENT = resolveUserAgent(process.env);
 
@@ -363,6 +489,14 @@ function sorobanRpcFetch(init: RequestInit, label: string): Promise<Response> {
 
 const STATE_DIR = join(homedir(), ".mindvault");
 const STATE_FILE = join(STATE_DIR, "state.json");
+const STATE_BACKUP_DIR = join(STATE_DIR, "backups");
+
+// What happened when the state file was loaded at startup (#1207). Read by
+// mindvault_state_diagnostics; `writesBlocked` also gates saveState().
+let stateDiagnostics: StateLoadDiagnostics = buildStateDiagnostics({
+  status: "missing",
+  stateFile: STATE_FILE,
+});
 
 let profiles: Record<string, WalletProfile> = {};
 let activeProfileName: string = DEFAULT_PROFILE;
@@ -372,7 +506,7 @@ function activeProfile(): WalletProfile {
 }
 
 function bindActiveProfileToNetwork(): void {
-  activeProfile().network ??= NETWORK as "testnet" | "mainnet";
+  activeProfile().network ??= NETWORK;
 }
 
 function currentWallet(): AgentWallet | null {
@@ -383,24 +517,41 @@ function currentApiKey(): string | null {
   return profiles[activeProfileName]?.apiKey ?? null;
 }
 
+// The profile store exists twice: index.ts keeps one copy for the handlers
+// defined here, runtime.ts keeps another for the tools in ./tools/* (which
+// read it through requireWallet). These test/state hooks therefore write to
+// both, so a wallet or API key set through this module is visible to every
+// tool regardless of which store it reads.
 export function _setAgentWallet(w: AgentWallet | null): void {
   if (w) {
     activeProfile().wallet = w;
     bindActiveProfileToNetwork();
   } else delete activeProfile().wallet;
+  _setAgentWalletRuntime(w);
 }
 export function _setAgentApiKey(k: string | null): void {
   if (k) activeProfile().apiKey = k;
   else delete activeProfile().apiKey;
+  _setAgentApiKeyRuntime(k);
 }
 export function _resetProfiles(): void {
   profiles = {};
   activeProfileName = DEFAULT_PROFILE;
+  setActiveProfileNameRuntime(DEFAULT_PROFILE);
+  clearCatalogCache();
+  resetRegistrySchemaCache();
+  _resetProfilesRuntime();
 }
 
 function applyRestoredState(state: ProfileState): void {
   profiles = state.profiles;
   activeProfileName = state.activeProfile;
+  setActiveProfileNameRuntime(state.activeProfile);
+  clearCatalogCache();
+  resetRegistrySchemaCache();
+  setActiveProfileNameRuntime(activeProfileName);
+  clearCatalogCache();
+  resetRegistrySchemaCache();
   saveState();
 }
 
@@ -431,29 +582,56 @@ export function compareStateBackupTool(blob: string, passphrase: string): string
   return JSON.stringify(compareStateWithBackup(blob, passphrase), null, 2);
 }
 
-function quarantineCorruptState(reason: string, detail: string): void {
+/**
+ * Move a corrupt state file aside and record recoverable diagnostics (#1207).
+ * When the move fails, writes are blocked: saving fresh state would otherwise
+ * overwrite the only copy of the user's data.
+ */
+function quarantineCorruptState(
+  reason: StateLoadReason,
+  detail: string,
+  position: { line: number; column: number } | null = null,
+): void {
+  const detectedAt = new Date();
+  let quarantinePath: string | null = null;
   try {
-    const quarantined = quarantineStateFile(STATE_FILE);
+    quarantinePath = quarantineStateFile(STATE_FILE, detectedAt.getTime());
     console.error(
-      `MindVault MCP: state file ${STATE_FILE} ${reason} and was quarantined to ${quarantined}; ` +
-        `starting fresh.${detail ? ` ${detail}` : ""}`,
+      `MindVault MCP: state file ${STATE_FILE} ${STATE_LOAD_REASON_TEXT[reason]} and was quarantined to ` +
+        `${quarantinePath}; starting fresh.${detail ? ` ${detail}` : ""} ` +
+        `Run mindvault_state_diagnostics for recovery steps.`,
     );
   } catch (err) {
     console.error(
-      `MindVault MCP: state file ${STATE_FILE} ${reason}; starting fresh ` +
-        `(could not quarantine the file: ${safeErrorMessage(err)}).`,
+      `MindVault MCP: state file ${STATE_FILE} ${STATE_LOAD_REASON_TEXT[reason]} and could not be ` +
+        `quarantined (${safeErrorMessage(err)}); writes are blocked so it is not overwritten. ` +
+        `Run mindvault_state_diagnostics for recovery steps.`,
     );
   }
+  const artifacts = listRecoveryArtifacts(STATE_FILE, STATE_BACKUP_DIR);
+  stateDiagnostics = buildStateDiagnostics({
+    status: quarantinePath ? "recovered" : "unrecovered",
+    stateFile: STATE_FILE,
+    reason,
+    detail: detail || null,
+    position,
+    quarantinePath,
+    detectedAt,
+    ...artifacts,
+  });
 }
 
 function loadState(): void {
-  if (!existsSync(STATE_FILE)) return;
+  if (!existsSync(STATE_FILE)) {
+    stateDiagnostics = buildStateDiagnostics({ status: "missing", stateFile: STATE_FILE });
+    return;
+  }
 
   let raw: string;
   try {
     raw = readFileSync(STATE_FILE, "utf-8");
   } catch (err) {
-    quarantineCorruptState("could not be read", safeErrorMessage(err));
+    quarantineCorruptState("unreadable", safeErrorMessage(err));
     return;
   }
 
@@ -461,19 +639,26 @@ function loadState(): void {
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    quarantineCorruptState("is not valid JSON", safeErrorMessage(err));
+    // The parser message quotes part of the file, which may hold a secret key,
+    // so only its kind and position are kept.
+    quarantineCorruptState("invalid_json", safeJsonErrorDetail(err), jsonErrorPosition(raw, err));
     return;
   }
 
   const { state, migrated, legacy } = migrateState(parsed);
 
   if (Object.keys(state.profiles).length === 0) {
-    quarantineCorruptState("did not contain a recognisable profile", "");
+    quarantineCorruptState("no_profiles", "The file parsed but held no valid profile.");
     return;
   }
 
+  stateDiagnostics = buildStateDiagnostics({ status: "ok", stateFile: STATE_FILE });
+
   profiles = state.profiles;
   activeProfileName = state.activeProfile;
+  setActiveProfileNameRuntime(state.activeProfile);
+  clearCatalogCache();
+  resetRegistrySchemaCache();
   if (migrated) {
     try {
       preserveLegacyState(legacy);
@@ -483,7 +668,24 @@ function loadState(): void {
         safeErrorMessage(err),
       );
     }
-    saveState();
+    // Apply the migration write with restore-on-failure (#1046): if the
+    // migrated state cannot be persisted, the exact prior bytes go back to
+    // the state file before the error is surfaced, so a failed upgrade never
+    // leaves a half-migrated or emptied state behind.
+    try {
+      applyMigratedState({
+        priorJson: raw,
+        write: () => {
+          if (!saveState()) throw new Error(`could not write migrated state to ${STATE_FILE}`);
+        },
+        restore: (priorJson) => writeAtomically(STATE_FILE, priorJson, 0o600),
+      });
+    } catch (err) {
+      console.error(
+        "MindVault MCP: failed to persist migrated state (prior state restored):",
+        safeErrorMessage(err),
+      );
+    }
   }
 }
 
@@ -504,6 +706,13 @@ function persistableProfiles(): Record<string, WalletProfile> {
  * keep ignoring the result.
  */
 function saveState(): boolean {
+  if (stateDiagnostics.writesBlocked) {
+    console.error(
+      `MindVault MCP: not saving state — ${STATE_FILE} is damaged and could not be moved aside, ` +
+        `so writing would destroy it. Run mindvault_state_diagnostics.`,
+    );
+    return false;
+  }
   try {
     const state: ProfileState = {
       version: STATE_VERSION,
@@ -535,6 +744,9 @@ export function resetState(all: boolean, confirm: unknown = false): string {
   if (all) {
     profiles = {};
     activeProfileName = DEFAULT_PROFILE;
+    setActiveProfileNameRuntime(DEFAULT_PROFILE);
+    clearCatalogCache();
+    resetRegistrySchemaCache();
     try {
       if (existsSync(STATE_FILE)) unlinkSync(STATE_FILE);
     } catch (err) {
@@ -545,6 +757,8 @@ export function resetState(all: boolean, confirm: unknown = false): string {
 
   const name = activeProfileName;
   delete profiles[name];
+  clearCatalogCache();
+  resetRegistrySchemaCache();
   saveState();
   return [
     `Profile "${name}" cleared (wallet and publisher API key removed).`,
@@ -565,6 +779,36 @@ function checkStatePermissionsTool(): string {
     result.message,
   ].filter((l): l is string => l !== null);
   return lines.join("\n");
+}
+
+/**
+ * mindvault_state_diagnostics (#1207): what happened when the state file was
+ * loaded, and how to recover. Backups and quarantined copies are re-listed on
+ * every call so the answer reflects files created since startup.
+ */
+function stateDiagnosticsOutcome(): ToolOutcome {
+  const current =
+    stateDiagnostics.status === "recovered" || stateDiagnostics.status === "unrecovered"
+      ? buildStateDiagnostics({
+          status: stateDiagnostics.status,
+          stateFile: stateDiagnostics.stateFile,
+          reason: stateDiagnostics.reason,
+          detail: stateDiagnostics.detail,
+          position: stateDiagnostics.position,
+          quarantinePath: stateDiagnostics.quarantinePath,
+          detectedAt: stateDiagnostics.detectedAt ? new Date(stateDiagnostics.detectedAt) : null,
+          ...listRecoveryArtifacts(STATE_FILE, STATE_BACKUP_DIR),
+        })
+      : stateDiagnostics;
+  return {
+    text: formatStateDiagnostics(current),
+    structured: current as unknown as Record<string, unknown>,
+  };
+}
+
+/** Test hook: the diagnostics recorded by the last state load. */
+export function _stateDiagnostics(): StateLoadDiagnostics {
+  return stateDiagnostics;
 }
 
 interface DependencyStatus {
@@ -651,6 +895,238 @@ async function registryHealth(): Promise<string> {
   return lines.join("\n");
 }
 
+// ── #1020: Profile-scoped RPC health checks ──────────────────────────────────
+
+interface RpcEndpointResult {
+  name: string;
+  url: string;
+  ok: boolean;
+  latencyMs: number | null;
+  networkId: string | null;
+  message: string;
+}
+
+/**
+ * Check the active profile's Horizon and Soroban RPC endpoints for reachability,
+ * latency, and reported network identity.
+ *
+ * Uses configured TIMEOUTS — never signs or submits transactions.
+ * Returns structured per-endpoint results with latency in milliseconds.
+ */
+async function rpcHealthOutcome(): Promise<ToolOutcome> {
+  const endpoints: RpcEndpointResult[] = [];
+
+  // Check Horizon (simple GET, expects JSON with network_passphrase)
+  const horizonStart = Date.now();
+  let horizonResult: RpcEndpointResult;
+  try {
+    const initWithUA: RequestInit = {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+    };
+    const res = await fetchWithTimeout(
+      httpFetch,
+      HORIZON_URL,
+      initWithUA,
+      "horizon",
+      TIMEOUTS.horizon,
+    );
+    const latencyMs = Date.now() - horizonStart;
+    if (res.ok) {
+      let networkId: string | null = null;
+      try {
+        const body = await res.json();
+        networkId =
+          (typeof body?.network_passphrase === "string" ? body.network_passphrase : null) ??
+          (typeof body?.network === "string" ? body.network : null);
+      } catch {
+        void 0;
+      }
+      horizonResult = {
+        name: "Horizon",
+        url: HORIZON_URL,
+        ok: true,
+        latencyMs,
+        networkId,
+        message: `Reachable (HTTP ${res.status}, ${latencyMs}ms)${networkId ? ` — network: ${networkId}` : ""}`,
+      };
+    } else {
+      horizonResult = {
+        name: "Horizon",
+        url: HORIZON_URL,
+        ok: false,
+        latencyMs,
+        message: `HTTP ${res.status} — check HORIZON_URL or Stellar testnet status`,
+        networkId: null,
+      };
+    }
+  } catch (err) {
+    horizonResult = {
+      name: "Horizon",
+      url: HORIZON_URL,
+      ok: false,
+      latencyMs: null,
+      networkId: null,
+      message: `Unreachable: ${safeErrorMessage(err)} — check HORIZON_URL or network connectivity`,
+    };
+  }
+  endpoints.push(horizonResult);
+
+  // Check Soroban RPC (POST getNetwork)
+  const sorobanStart = Date.now();
+  let sorobanResult: RpcEndpointResult;
+  try {
+    const initWithUA: RequestInit = {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "User-Agent": USER_AGENT },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getNetwork", params: {} }),
+    };
+    const res = await fetchWithTimeout(
+      httpFetch,
+      SOROBAN_RPC_URL,
+      initWithUA,
+      "soroban",
+      TIMEOUTS.soroban,
+    );
+    const latencyMs = Date.now() - sorobanStart;
+    if (res.ok) {
+      let networkId: string | null = null;
+      try {
+        const body = await res.json();
+        const result = body?.result;
+        networkId =
+          (typeof result?.networkPassphrase === "string" ? result.networkPassphrase : null) ??
+          (typeof result?.network === "string" ? result.network : null) ??
+          (typeof result?.friendbotUrl === "string" ? "has-friendbot" : null);
+      } catch {
+        void 0;
+      }
+      sorobanResult = {
+        name: "Soroban RPC",
+        url: SOROBAN_RPC_URL,
+        ok: true,
+        latencyMs,
+        networkId,
+        message: `Reachable (HTTP ${res.status}, ${latencyMs}ms)${networkId ? ` — network: ${networkId}` : ""}`,
+      };
+    } else {
+      sorobanResult = {
+        name: "Soroban RPC",
+        url: SOROBAN_RPC_URL,
+        ok: false,
+        latencyMs,
+        networkId: null,
+        message: `HTTP ${res.status} — check SOROBAN_RPC_URL or Stellar testnet status`,
+      };
+    }
+  } catch (err) {
+    sorobanResult = {
+      name: "Soroban RPC",
+      url: SOROBAN_RPC_URL,
+      ok: false,
+      latencyMs: null,
+      networkId: null,
+      message: `Unreachable: ${safeErrorMessage(err)} — check SOROBAN_RPC_URL or network connectivity`,
+    };
+  }
+  endpoints.push(sorobanResult);
+
+  const allOk = endpoints.every((e) => e.ok);
+
+  const summaryLines = endpoints.map((e) => {
+    const icon = e.ok ? "✓" : "✗";
+    return `${icon} ${e.name} (${e.url}): ${e.message}`;
+  });
+  const summary = allOk ? "All RPC endpoints healthy." : "One or more RPC endpoints are unhealthy.";
+  const text = [`Profile: ${activeProfileName}`, summary, "", ...summaryLines].join("\n");
+
+  return {
+    text,
+    structured: {
+      profile: activeProfileName,
+      horizonUrl: HORIZON_URL,
+      sorobanRpcUrl: SOROBAN_RPC_URL,
+      allOk,
+      endpoints,
+      summary,
+    },
+  };
+}
+
+// ── #1205: Operator health probe for every configured upstream ──────────────
+async function upstreamHealthOutcome(
+  only?: UpstreamId[],
+  timeoutMs?: number,
+): Promise<ToolOutcome> {
+  const report = await probeUpstreams({
+    profile: activeProfileName,
+    expectedNetworkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+    urls: {
+      api: BASE_URL,
+      horizon: HORIZON_URL,
+      soroban_rpc: SOROBAN_RPC_URL,
+      sponsored_account: SPONSORED_ACCOUNT_URL,
+    },
+    fetch: (url, init) => httpFetch(url, init),
+    only,
+    timeoutMs,
+    userAgent: USER_AGENT,
+  });
+  return {
+    text: formatUpstreamProbe(report),
+    structured: report as unknown as Record<string, unknown>,
+  };
+}
+
+// ── #1203: Cached catalog records vs on-chain registry ──────────────────────
+async function onchainRecordLookup(resourceId: string): Promise<OnchainLookupResult> {
+  try {
+    const client = createRegistryClient({
+      contractId: REGISTRY_CONTRACT_ID,
+      rpcUrl: SOROBAN_RPC_URL,
+      networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+    });
+    const tx = await client.get({ id: resourceId });
+    if (tx.result.isOk()) {
+      const r: any = tx.result.unwrap();
+      return {
+        found: true,
+        record: {
+          price: r.price,
+          metadata: typeof r.metadata === "string" ? r.metadata : null,
+          listed: Boolean(r.listed),
+          creator: typeof r.creator === "string" ? r.creator : null,
+          tags: Array.isArray(r.tags) ? r.tags : [],
+        },
+      };
+    }
+    const err = tx.result.unwrapErr();
+    if (err.message === RegistryErrors[2].message) return { found: false };
+    return { error: `Contract error: ${err.message}` };
+  } catch (err) {
+    return { error: safeErrorMessage(err) };
+  }
+}
+
+async function cacheChainDiffOutcome(resourceIds?: string[], limit?: number): Promise<ToolOutcome> {
+  if (!REGISTRY_CONTRACT_ID) {
+    throw new Error(
+      "VAULT_REGISTRY_CONTRACT_ID is not set, so there is no on-chain registry to compare the cache with.",
+    );
+  }
+  const context = catalogCacheContext();
+  const report = await compareCacheWithChain({
+    context: { ...context, rpcUrl: SOROBAN_RPC_URL },
+    snapshots: listCachedRecords(context),
+    lookup: onchainRecordLookup,
+    resourceIds,
+    limit,
+  });
+  return {
+    text: formatCacheChainDiff(report),
+    structured: report as unknown as Record<string, unknown>,
+  };
+}
+
 // ── #882: Catalog cache pre-warm ─────────────────────────────────────────────
 // browseOutcome() already records a fresh snapshot into catalogCache.ts on
 // every successful call and falls back to the last snapshot on a transport
@@ -664,7 +1140,11 @@ export async function prewarmCatalogCache(): Promise<string> {
   try {
     await browseOutcome({});
     const elapsedMs = Date.now() - startedAt;
-    const snapshot = getCatalogSnapshot();
+    const snapshot = getCatalogSnapshot(
+      Date.now(),
+      catalogCacheKey(`${BASE_URL}/resources`),
+      catalogCacheContext(),
+    );
     const count = snapshot && Array.isArray(snapshot.resources) ? snapshot.resources.length : 0;
     return `Catalog pre-warmed: ${count} resource(s) cached in ${elapsedMs}ms.`;
   } catch (err) {
@@ -686,7 +1166,12 @@ export function mainnetBanner(): string {
     registryContractId: REGISTRY_CONTRACT_ID,
     allowMainnetEnv: mainnetAllowedFromEnv(),
   });
-  return [banner, "", formatPaidConfirmationDiagnostics()].join("\n");
+  return [
+    banner,
+    "",
+    formatPaidConfirmationDiagnostics(),
+    formatDestructiveConfirmationDiagnostics(),
+  ].join("\n");
 }
 
 const API_MUTATION_TOOLS = new Set([
@@ -707,13 +1192,19 @@ async function assertApiReachableFor(toolName: string): Promise<void> {
   });
 }
 
+/** Whether an importWallet call carries explicit confirmation (same vocabulary as the reset guard). */
+function isImportConfirmed(value: unknown): boolean {
+  if (value === true || value === 1) return true;
+  if (typeof value !== "string") return false;
+  return ["true", "1", "yes"].includes(value.trim().toLowerCase());
+}
+
 async function importWallet(args: {
   secretKey?: string;
   profile?: string;
-  persist?: boolean;
+  confirm?: unknown;
 }): Promise<ToolOutcome> {
   const target = resolveProfileName(args.profile);
-  const persist = args.persist !== false;
 
   let secretKey = args.secretKey;
   if (!secretKey) {
@@ -738,29 +1229,39 @@ async function importWallet(args: {
     throw new Error(`Failed to derive public key: ${safeErrorMessage(err)}`);
   }
 
-  if (persist) {
-    activeProfileName = target;
-    activeProfile().wallet = { publicKey, secretKey };
-    bindActiveProfileToNetwork();
-    saveState();
+  const confirmed = isImportConfirmed(args.confirm);
+
+  if (!confirmed) {
     return {
       text: [
-        `Wallet imported.`,
-        `Profile: ${target}`,
-        `Address: ${publicKey}`,
-        `Wallet persisted to ${STATE_FILE} (mode 0600).`,
+        `Wallet NOT imported — confirmation required.`,
+        `Derived address: ${publicKey}`,
+        `Target profile:  ${target}`,
+        `Network:         ${NETWORK} (${STELLAR_NETWORK})`,
+        ``,
+        `Verify the address above belongs to the intended wallet.`,
+        `To save it, call mindvault_import_wallet again with confirm: true.`,
       ].join("\n"),
-      structured: { profile: target, address: publicKey, persisted: true },
+      structured: { profile: target, address: publicKey, persisted: false },
     };
   }
 
+  activeProfileName = target;
+  setActiveProfileNameRuntime(target);
+  clearCatalogCache();
+  resetRegistrySchemaCache();
+  activeProfile().wallet = { publicKey, secretKey };
+  bindActiveProfileToNetwork();
+  saveState();
   return {
     text: [
-      `Wallet validated (not persisted).`,
+      `Wallet imported.`,
+      `Profile: ${target}`,
       `Address: ${publicKey}`,
-      `Pass persist: true to save to the state file.`,
+      `Network: ${NETWORK} (${STELLAR_NETWORK})`,
+      `Wallet persisted to ${STATE_FILE} (mode 0600).`,
     ].join("\n"),
-    structured: { profile: target, address: publicKey, persisted: false },
+    structured: { profile: target, address: publicKey, persisted: true },
   };
 }
 
@@ -798,6 +1299,9 @@ async function rotatePublisherKey(profileArg?: string): Promise<string> {
     // already active
   } else {
     activeProfileName = target;
+    setActiveProfileNameRuntime(target);
+    clearCatalogCache();
+    resetRegistrySchemaCache();
   }
   saveState();
 
@@ -881,6 +1385,17 @@ async function jsonFetch(url: string, init?: RequestInit): Promise<ApiResponse<a
     responseHeaders[key.toLowerCase()] = value;
   });
   const text = await readBoundedResponse(res, resolveMaxResponseBytes());
+  // A failure body that is not JSON becomes a typed marker instead of a wall
+  // of markup: the status and the upstream's request id survive, and the raw
+  // body does not travel any further (#1019).
+  if (!res.ok) {
+    return {
+      ok: res.ok,
+      status: res.status,
+      data: parseUpstreamErrorBody({ status: res.status, headers: responseHeaders, body: text }),
+      headers: responseHeaders,
+    };
+  }
   try {
     return { ok: res.ok, status: res.status, data: JSON.parse(text), headers: responseHeaders };
   } catch {
@@ -950,11 +1465,38 @@ function requireApiKey(): string {
   return apiKey;
 }
 
-function makePaidFetch(wallet: AgentWallet) {
+function makePaidFetch(wallet: AgentWallet, baseFetch?: typeof fetch) {
   const signer = createEd25519Signer(wallet.secretKey, NETWORK);
-  const scheme = new ExactStellarScheme(signer);
+  const scheme = limitPaymentPayload(new ExactStellarScheme(signer));
   const client = new x402Client().register(NETWORK, scheme);
-  return wrapFetchWithPayment(withTimeout(httpFetch, "payment", TIMEOUTS.payment), client);
+  const resolvedFetch = baseFetch ?? httpFetch;
+  return wrapFetchWithPayment(withTimeout(resolvedFetch, "payment", TIMEOUTS.payment), client);
+}
+
+/**
+ * Wrap httpFetch so that a 402 response with a price that differs from the
+ * preview price and exceeds the auto-pay ceiling throws PriceChangedCeilingError
+ * BEFORE the x402 client signs anything (#1025).
+ *
+ * The x402 client calls `fetch(url)`, gets 402, reads PAYMENT-REQUIRED, and
+ * immediately constructs and signs the payment. By intercepting the 402 here —
+ * before it ever reaches the x402 client — we can validate the actual charged
+ * price against the ceiling without needing a pre-sign hook in the x402 library.
+ *
+ * When the header is absent or unparseable the response passes through
+ * unmodified; the x402 client proceeds normally and the facilitator will reject
+ * a mis-signed entry if the price truly changed.
+ */
+function makeCeilingInterceptFetch(previewPrice: string, maxAutoPayUsdc?: string): typeof fetch {
+  return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const res = await httpFetch(input, init);
+    if (res.status === 402) {
+      const headerValue =
+        res.headers.get("PAYMENT-REQUIRED") ?? res.headers.get("payment-required");
+      assertChallengePriceWithinCeiling({ headerValue, previewPrice, maxAutoPayUsdc });
+    }
+    return res;
+  };
 }
 
 interface BalanceDetails {
@@ -1006,7 +1548,11 @@ async function getBalanceDetails(publicKey: string): Promise<BalanceDetails> {
       operation: `Horizon error ${res.status}`,
       source: "horizon",
       status: res.status,
-      data: await res.text().catch(() => null),
+      data: parseUpstreamErrorBody({
+        status: res.status,
+        headers: responseHeaderBag(res),
+        body: await res.text().catch(() => ""),
+      }),
     });
   }
 
@@ -1022,9 +1568,7 @@ async function getBalanceDetails(publicKey: string): Promise<BalanceDetails> {
   const reserve = baseReserve + subentryCount * entryReserve;
   const available = Math.max(0, parseFloat(xlm) - reserve);
 
-  const usdcBalance = balances.find(
-    (b: any) => b.asset_type === "credit_alphanum4" && b.asset_code === "USDC",
-  );
+  const usdcBalance = findCanonicalUsdc(balances, networkPreset.usdcClassicIssuer);
 
   if (!usdcBalance) {
     return {
@@ -1102,7 +1646,7 @@ async function getAccountBalances(
   if (!res.ok) return { usdc: "0", native: "0", funded: false };
   const data: any = await res.json();
   const balances: any[] = data.balances ?? [];
-  const usdc = balances.find((b) => b.asset_type === "credit_alphanum4" && b.asset_code === "USDC");
+  const usdc = findCanonicalUsdc(balances, networkPreset.usdcClassicIssuer);
   const native = balances.find((b) => b.asset_type === "native");
   return { usdc: usdc?.balance ?? "0", native: native?.balance ?? "0", funded: true };
 }
@@ -1133,7 +1677,12 @@ function catalogItemStructured(r: any): {
   };
 }
 
-function catalogOutcome(items: any[], body: string, notice: string | null): ToolOutcome {
+function catalogOutcome(
+  items: any[],
+  body: string,
+  notice: string | null,
+  options: { cacheStatus?: "live" | "bypassed" | "offline"; nextCursor?: string | null } = {},
+): ToolOutcome {
   const full = notice ? `${body}\n\n${notice}` : body;
   const text = truncateResponse(full);
   return {
@@ -1141,6 +1690,8 @@ function catalogOutcome(items: any[], body: string, notice: string | null): Tool
     structured: {
       items: items.map(catalogItemStructured),
       notice,
+      cacheStatus: options.cacheStatus ?? (notice ? "offline" : "live"),
+      nextCursor: options.nextCursor ?? null,
       truncated: text !== full,
     },
   };
@@ -1203,7 +1754,11 @@ export async function txStatus(txHash: string): Promise<string> {
       operation: `Soroban RPC error: ${res.status}`,
       source: "soroban",
       status: res.status,
-      data: await res.text().catch(() => null),
+      data: parseUpstreamErrorBody({
+        status: res.status,
+        headers: responseHeaderBag(res),
+        body: await res.text().catch(() => ""),
+      }),
     });
   const data: any = await res.json();
   if (data.error)
@@ -1270,7 +1825,11 @@ async function fetchTransactionLookup(txHash: string): Promise<TransactionLookup
       operation: `Soroban RPC error: ${res.status}`,
       source: "soroban",
       status: res.status,
-      data: await res.text().catch(() => null),
+      data: parseUpstreamErrorBody({
+        status: res.status,
+        headers: responseHeaderBag(res),
+        body: await res.text().catch(() => ""),
+      }),
     });
   const data: any = await res.json();
   if (data.error)
@@ -1359,6 +1918,9 @@ async function setupWallet(profileArg?: string): Promise<ToolOutcome> {
   }
 
   activeProfileName = target;
+  setActiveProfileNameRuntime(target);
+  clearCatalogCache();
+  resetRegistrySchemaCache();
   activeProfile().wallet = { publicKey: integrity.publicKey, secretKey: integrity.secretKey };
   const persisted = saveState();
   const text = [
@@ -1379,7 +1941,12 @@ async function setupWallet(profileArg?: string): Promise<ToolOutcome> {
 async function repairSponsoredAccount(secretKey: string, profileArg?: string): Promise<string> {
   const target = resolveProfileName(profileArg);
   const { Keypair } = await import("@stellar/stellar-sdk");
-  const publicKey = Keypair.fromSecret(secretKey).publicKey();
+  let publicKey: string;
+  try {
+    publicKey = Keypair.fromSecret(secretKey).publicKey();
+  } catch {
+    throw new Error("Invalid Stellar secret key: could not derive public key.");
+  }
   const details = await getBalanceDetails(publicKey);
 
   if (details.status === "missing") {
@@ -1389,7 +1956,11 @@ async function repairSponsoredAccount(secretKey: string, profileArg?: string): P
   }
 
   activeProfileName = target;
+  setActiveProfileNameRuntime(target);
+  clearCatalogCache();
+  resetRegistrySchemaCache();
   activeProfile().wallet = { publicKey, secretKey };
+  bindActiveProfileToNetwork();
   saveState();
   return JSON.stringify(
     {
@@ -1461,6 +2032,51 @@ async function walletInfoOutcome(): Promise<ToolOutcome> {
 
 export async function walletInfo(): Promise<string> {
   return outcomeText(await walletInfoOutcome());
+}
+
+// ── Wallet allowance (#1052) ─────────────────────────────────────────────────
+
+/**
+ * Read the active wallet's USDC balance, the spend implied by pending local
+ * receipts, and the configured automatic payment ceiling on the active network.
+ *
+ * Reads only: Horizon `GET /accounts/:key`, the local purchase store, and the
+ * same environment value the payment guard uses. Nothing is signed or sent.
+ */
+async function walletAllowanceOutcome(): Promise<ToolOutcome> {
+  const wallet = requireWallet();
+  const details = await getBalanceDetails(wallet.publicKey);
+  const pendingReceipts = listPurchases({
+    profile: activeProfileName,
+    network: NETWORK,
+  }).filter((receipt) => purchaseStatusOf(receipt) === "pending");
+
+  const summary = buildWalletAllowanceSummary({
+    profile: activeProfileName,
+    address: wallet.publicKey,
+    network: NETWORK,
+    networkPassphrase: networkPreset.networkPassphrase,
+    asset: {
+      code: "USDC",
+      issuer: networkPreset.usdcClassicIssuer,
+      contractId: networkPreset.usdcSacContractId,
+      decimals: USDC_DECIMALS,
+    },
+    balance: {
+      amount: details.usdcBalance,
+      status: details.status,
+      source: "horizon",
+      note: details.message ?? null,
+    },
+    pendingReceipts,
+    ceiling: readPaymentCeiling(),
+  });
+
+  return { text: formatWalletAllowanceSummary(summary), structured: { ...summary } };
+}
+
+export async function walletAllowance(): Promise<string> {
+  return outcomeText(await walletAllowanceOutcome());
 }
 
 // ── Wallet balances (#889) ───────────────────────────────────────────────────
@@ -1738,6 +2354,9 @@ function useProfileOutcome(nameArg: string): ToolOutcome {
     );
   }
   activeProfileName = nameArg;
+  setActiveProfileNameRuntime(nameArg);
+  clearCatalogCache();
+  resetRegistrySchemaCache();
   const profile = activeProfile();
   saveState();
   if (profile.wallet) {
@@ -1767,6 +2386,9 @@ export function useProfile(nameArg: string): string {
 export function switchNetworkProfile(name: string, network: "testnet" | "mainnet"): string {
   if (!isValidProfileName(name)) throw new Error("Invalid profile name.");
   activeProfileName = name;
+  setActiveProfileNameRuntime(name);
+  clearCatalogCache();
+  resetRegistrySchemaCache();
   activeProfile().network = network;
   applyNetworkConfig(network);
   saveState();
@@ -1816,7 +2438,10 @@ export function exportProfilesOutcome(): ToolOutcome {
     activeProfile: activeProfileName,
     profiles,
   });
-  return { text: JSON.stringify(payload, null, 2), structured: payload };
+  return {
+    text: JSON.stringify(payload, null, 2),
+    structured: payload as unknown as Record<string, unknown>,
+  };
 }
 
 export function importProfilesOutcome(data: string): ToolOutcome {
@@ -1832,6 +2457,9 @@ export function importProfilesOutcome(data: string): ToolOutcome {
   );
   profiles = result.state.profiles;
   activeProfileName = result.state.activeProfile;
+  setActiveProfileNameRuntime(activeProfileName);
+  clearCatalogCache();
+  resetRegistrySchemaCache();
   saveState();
   return {
     text: `Imported ${result.imported.length} profile setup(s) without changing credentials.`,
@@ -1867,10 +2495,14 @@ function catalogFallbackFor(err: unknown): CatalogFallbackReason | null {
 }
 
 /** Resolve a failed catalog read to a snapshot, or rethrow when it must surface. */
-function catalogSnapshotFor(err: unknown): { resources: unknown[]; notice: string } | null {
+function catalogSnapshotFor(
+  err: unknown,
+  key = "catalog",
+  context = catalogCacheContext(),
+): { resources: unknown[]; notice: string } | null {
   const reason = catalogFallbackFor(err);
   if (!reason) return null;
-  const snapshot = getCatalogSnapshot();
+  const snapshot = getCatalogSnapshot(Date.now(), key, context);
   if (!snapshot) return null;
   return {
     resources: snapshot.resources,
@@ -1879,10 +2511,27 @@ function catalogSnapshotFor(err: unknown): { resources: unknown[]; notice: strin
 }
 
 async function browseOutcome(filters: CatalogFilters = {}): Promise<ToolOutcome> {
-  const qs = buildCatalogQueryString(filters);
+  const context = catalogCacheContext();
+  const cursorResult = filters.cursor
+    ? resolveCatalogCursor(filters.cursor, filters, context)
+    : { ok: true as const, offset: filters.offset };
+  if (!cursorResult.ok) {
+    throw mcpError(
+      cursorMappedError({
+        operation: "Browse failed",
+        reason: cursorResult.reason,
+        error: cursorResult.error,
+      }),
+    );
+  }
+  const requestFilters =
+    cursorResult.offset === undefined ? filters : { ...filters, offset: cursorResult.offset };
+  const qs = buildCatalogQueryString(requestFilters);
   const url = qs ? `${BASE_URL}/resources?${qs}` : `${BASE_URL}/resources`;
   let raw: any[] = [];
   let notice: string | null = null;
+  let nextOffset: number | null = null;
+  let fromCache = false;
   try {
     const res = await jsonFetch(url);
     if (!res.ok) {
@@ -1896,13 +2545,29 @@ async function browseOutcome(filters: CatalogFilters = {}): Promise<ToolOutcome>
       );
     }
     raw = Array.isArray(res.data) ? res.data : [];
-    recordCatalogSnapshot(raw);
+    recordCatalogSnapshot(raw, catalogCacheKey(url), context);
     notice = cacheStalenessNotice(res.headers);
+    const header = res.headers["x-next-offset"];
+    nextOffset = header === undefined ? null : Number(header);
   } catch (err) {
-    const fallback = catalogSnapshotFor(err);
+    const fallback = filters.bypassCache
+      ? null
+      : (() => {
+          const reason = catalogFallbackFor(err);
+          const snapshot = reason
+            ? getCatalogSnapshot(Date.now(), catalogCacheKey(url), context)
+            : null;
+          return snapshot && reason
+            ? {
+                resources: snapshot.resources,
+                notice: catalogCacheLabel(snapshot.savedAtMs, Date.now(), reason),
+              }
+            : null;
+        })();
     if (!fallback) throw err;
     raw = Array.isArray(fallback.resources) ? (fallback.resources as any[]) : [];
     notice = fallback.notice;
+    fromCache = true;
   }
   const items: any[] = applyCatalogSort(applyClientCatalogFilters(raw, filters), filters.sort);
   const body =
@@ -1918,7 +2583,14 @@ async function browseOutcome(filters: CatalogFilters = {}): Promise<ToolOutcome>
         ? `No resources match ${describeCatalogFilters(filters)}.`
         : "No resources listed yet."
       : items.map(formatResource).join("\n\n");
-  return catalogOutcome(items, body, notice);
+  const nextCursor =
+    nextOffset !== null && Number.isInteger(nextOffset)
+      ? createCatalogCursor(nextOffset, filters, context)
+      : null;
+  return catalogOutcome(items, body, notice, {
+    cacheStatus: fromCache ? "offline" : filters.bypassCache ? "bypassed" : "live",
+    nextCursor,
+  });
 }
 
 export async function browse(filters: CatalogFilters = {}): Promise<string> {
@@ -1940,7 +2612,8 @@ async function searchOutcome(filtersOrQuery: string | CatalogFilters): Promise<T
     filters.limit !== undefined ||
     filters.offset !== undefined ||
     (filters.tags && filters.tags.length > 0) ||
-    filters.listed !== undefined,
+    filters.listed !== undefined ||
+    filters.cursor,
   );
   if (!hasCriteria) {
     return catalogOutcome([], "Provide a search query or at least one catalog filter.", null);
@@ -1950,8 +2623,27 @@ async function searchOutcome(filtersOrQuery: string | CatalogFilters): Promise<T
   const url = qs ? `${BASE_URL}/resources?${qs}` : `${BASE_URL}/resources`;
   let raw: any[] = [];
   let notice: string | null = null;
+  let nextOffset: number | null = null;
+  let fromCache = false;
+  const context = catalogCacheContext();
+  const cursorResult = filters.cursor
+    ? resolveCatalogCursor(filters.cursor, filters, context)
+    : { ok: true as const, offset: filters.offset };
+  if (!cursorResult.ok) {
+    throw mcpError(
+      cursorMappedError({
+        operation: "Search failed",
+        reason: cursorResult.reason,
+        error: cursorResult.error,
+      }),
+    );
+  }
+  const requestFilters =
+    cursorResult.offset === undefined ? filters : { ...filters, offset: cursorResult.offset };
+  const requestQs = buildCatalogQueryString(requestFilters);
+  const requestUrl = requestQs ? `${BASE_URL}/resources?${requestQs}` : `${BASE_URL}/resources`;
   try {
-    const res = await jsonFetch(url);
+    const res = await jsonFetch(requestUrl);
     if (!res.ok) {
       throw mcpError(
         mapHttpError({
@@ -1963,13 +2655,18 @@ async function searchOutcome(filtersOrQuery: string | CatalogFilters): Promise<T
       );
     }
     raw = Array.isArray(res.data) ? res.data : [];
-    recordCatalogSnapshot(raw);
+    recordCatalogSnapshot(raw, catalogCacheKey(requestUrl), context);
     notice = cacheStalenessNotice(res.headers);
+    const header = res.headers["x-next-offset"];
+    nextOffset = header === undefined ? null : Number(header);
   } catch (err) {
-    const fallback = catalogSnapshotFor(err);
+    const fallback = filters.bypassCache
+      ? null
+      : catalogSnapshotFor(err, catalogCacheKey(requestUrl), context);
     if (!fallback) throw err;
     raw = Array.isArray(fallback.resources) ? (fallback.resources as any[]) : [];
     notice = fallback.notice;
+    fromCache = true;
   }
 
   // Client-side keyword / tags / listed / skipped for unit-test compatibility
@@ -1977,9 +2674,21 @@ async function searchOutcome(filtersOrQuery: string | CatalogFilters): Promise<T
   const items = applyCatalogSort(applyClientCatalogFilters(raw, filters), filters.sort);
 
   if (items.length === 0) {
-    return catalogOutcome([], `No resources match ${describeCatalogFilters(filters)}.`, notice);
+    return catalogOutcome([], `No resources match ${describeCatalogFilters(filters)}.`, notice, {
+      cacheStatus: fromCache ? "offline" : filters.bypassCache ? "bypassed" : "live",
+      nextCursor:
+        nextOffset !== null && Number.isInteger(nextOffset)
+          ? createCatalogCursor(nextOffset, filters, context)
+          : null,
+    });
   }
-  return catalogOutcome(items, items.map(formatResource).join("\n\n"), notice);
+  return catalogOutcome(items, items.map(formatResource).join("\n\n"), notice, {
+    cacheStatus: fromCache ? "offline" : filters.bypassCache ? "bypassed" : "live",
+    nextCursor:
+      nextOffset !== null && Number.isInteger(nextOffset)
+        ? createCatalogCursor(nextOffset, filters, context)
+        : null,
+  });
 }
 
 export async function search(filtersOrQuery: string | CatalogFilters): Promise<string> {
@@ -1988,11 +2697,14 @@ export async function search(filtersOrQuery: string | CatalogFilters): Promise<s
 
 /**
  * Fetch one resource's public metadata, recording a snapshot on success and
- * falling back to the last snapshot on transport failure (#556). A
- * reachable-but-error response is surfaced verbatim — the cache only covers the
- * unreachable case.
+ * falling back to the scoped snapshot when the catalog is unreachable or
+ * returns a retryable HTTP status (#556, #837).
  */
-async function previewData(resourceId: string): Promise<{ r: any; label: string | null }> {
+async function previewData(
+  resourceId: string,
+  bypassCache = false,
+  context = catalogCacheContext(),
+): Promise<{ r: any; label: string | null; cacheStatus: "live" | "bypassed" | "offline" }> {
   try {
     const res = await jsonFetch(`${BASE_URL}/resources/${resourceId}/meta`);
     if (!res.ok)
@@ -2002,38 +2714,130 @@ async function previewData(resourceId: string): Promise<{ r: any; label: string 
         status: res.status,
         data: res.data,
       });
-    recordPreviewSnapshot(resourceId, res.data);
-    return { r: res.data, label: null };
+    recordPreviewSnapshot(resourceId, res.data, context);
+    return { r: res.data, label: null, cacheStatus: bypassCache ? "bypassed" : "live" };
   } catch (err) {
     // Same rule as browse/search: a snapshot answers for a catalog that could
     // not answer, never for a 404 on an id the agent got wrong (#837).
-    const reason = catalogFallbackFor(err);
-    const snap = reason ? getPreviewSnapshot(resourceId) : null;
+    const reason = bypassCache ? null : catalogFallbackFor(err);
+    const snap = reason ? getPreviewSnapshot(resourceId, Date.now(), context) : null;
     if (!snap || !reason) throw err;
-    return { r: snap.meta as any, label: catalogCacheLabel(snap.savedAtMs, Date.now(), reason) };
+    return {
+      r: snap.meta as any,
+      label: catalogCacheLabel(snap.savedAtMs, Date.now(), reason),
+      cacheStatus: "offline",
+    };
   }
 }
 
-export async function preview(resourceId: string): Promise<string> {
-  const { r, label } = await previewData(resourceId);
-  // Publisher-supplied title/description are unbounded at the source, so cap
-  // them before serializing rather than truncating the JSON afterwards (#582).
-  const out: Record<string, unknown> = applyPreviewLimits({
-    id: r.id,
-    title: r.title,
-    description: r.description,
-    price: `$${r.price} USDC`,
-    type: r.resourceType,
-    verificationStatus: r.verificationStatus,
-    accessUrl: r.accessUrl,
-  });
-  if (label) out.offlineCache = label;
-  return serializePreview(out);
+async function batchCatalogLookupOutcome(
+  resourceIds: string[],
+  refetch: boolean,
+): Promise<ToolOutcome> {
+  const ids = [...new Set(resourceIds)];
+  const context = catalogCacheContext();
+  const items = [];
+  const lines: string[] = [];
+  const missing: string[] = [];
+  const cached: string[] = [];
+  let offlineError: unknown;
+  let reachable = false;
+  let cacheLabel: string | null = null;
+
+  for (const id of ids) {
+    let meta: Awaited<ReturnType<typeof previewData>> | undefined;
+    try {
+      meta = await previewData(id, refetch, context);
+    } catch (err) {
+      const status = mappedErrorOf(err)?.status;
+      if (status === 404) {
+        reachable = true;
+      } else {
+        if (refetch || !catalogFallbackFor(err)) throw err;
+        offlineError ??= err;
+      }
+    }
+    const r = meta?.r;
+    if (meta?.label) {
+      cached.push(id);
+      cacheLabel ??= meta.label;
+    }
+    if (!r) missing.push(id);
+    items.push({
+      id,
+      found: Boolean(r),
+      status: !r ? "not_found" : meta?.label ? "cached" : "found",
+      reason: !r ? "not_found" : meta?.label ? "offline_snapshot" : "live",
+      title: r?.title ?? null,
+      price: r?.price ?? null,
+      verificationStatus: r?.verificationStatus ?? null,
+      resourceType: r?.resourceType ?? null,
+      accessUrl: r?.accessUrl ?? null,
+    });
+    lines.push(r ? formatResource({ ...r, id }) : `[${id}] not found in the catalog.`);
+  }
+
+  if (!reachable && missing.length === ids.length && offlineError) {
+    const failure = mappedErrorOf(offlineError);
+    if (failure) throw mcpError({ ...failure, summary: `Batch lookup failed: ${failure.summary}` });
+    throw offlineError;
+  }
+
+  const notice = cacheLabel ? `${cacheLabel} (served from cache: ${cached.join(", ")})` : null;
+  const full = (notice ? [...lines, notice] : lines).join("\n\n");
+  const text = truncateResponse(full);
+  return {
+    text,
+    structured: {
+      items,
+      requested: ids.length,
+      foundCount: ids.length - missing.length,
+      missing,
+      notice,
+      truncated: text !== full,
+    },
+  };
 }
 
-async function fetchPublishStatusData(resourceId: string): Promise<PublishStatusFetch> {
-  const metaRes = await jsonFetch(`${BASE_URL}/resources/${resourceId}/meta`);
-  const verRes = await jsonFetch(`${BASE_URL}/resources/${resourceId}/verification`);
+export async function preview(resourceId: string, bypassCache = false): Promise<string> {
+  const walletAddress = currentWallet()?.publicKey;
+  const { r, label, cacheStatus } = await previewData(resourceId, bypassCache);
+  // Publisher-supplied title/description are unbounded at the source, so cap
+  // them before serializing rather than truncating the JSON afterwards (#582).
+  // Every advertised field is required (#1065): a value the API left out is
+  // reported as null rather than dropped by JSON.stringify.
+  const out: Record<string, unknown> = {
+    id: r.id ?? null,
+    title: r.title ?? null,
+    description: r.description ?? null,
+    price: r.price == null ? null : `$${r.price} USDC`,
+    type: r.resourceType ?? null,
+    verificationStatus: r.verificationStatus ?? null,
+    accessUrl: r.accessUrl ?? null,
+    cacheStatus,
+  };
+  if (!label && walletAddress && walletAddress === r.publisherWallet) {
+    const verification = await jsonFetch(`${BASE_URL}/resources/${resourceId}/verification`).catch(
+      () => null,
+    );
+    out.isOwner = true;
+    out.listed = verification?.ok ? (verification.data?.listed ?? null) : null;
+    out.onchainStatus =
+      r.onchainStatus ?? (verification?.ok ? verification.data?.onchainStatus : null) ?? null;
+    if (out.listed === false) {
+      out.delistNote = "This resource is delisted and not discoverable in the public catalog.";
+    }
+  }
+  if (label) out.offlineCache = label;
+  return serializePreview(applyPreviewLimits(out));
+}
+
+async function fetchPublishStatusData(
+  resourceId: string,
+  signal?: AbortSignal,
+): Promise<PublishStatusFetch> {
+  const metaRes = await jsonFetch(`${BASE_URL}/resources/${resourceId}/meta`, { signal });
+  const verRes = await jsonFetch(`${BASE_URL}/resources/${resourceId}/verification`, { signal });
   return publishStatusFromResponses(resourceId, metaRes, verRes);
 }
 
@@ -2041,21 +2845,28 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** What a publish operation id is bound to: the active network and API (#1250). */
+function publishOperationScope(): PublishOperationScope {
+  return { network: STELLAR_NETWORK, apiOrigin: new URL(BASE_URL).origin };
+}
+
+/** The operation id `mindvault_publish_status` accepts for this resource. */
+export function publishOperationIdFor(resourceId: string): string {
+  return publishOperationId(resourceId, publishOperationScope());
+}
+
 export async function publishStatus(
   args: {
     resourceId?: string;
+    operationId?: unknown;
     wait?: unknown;
     timeoutMs?: unknown;
     intervalMs?: unknown;
   },
   onProgress?: PublishProgressReporter,
+  signal?: AbortSignal,
 ): Promise<string> {
-  const resourceId = (args.resourceId ?? "").trim();
-  if (!resourceId) {
-    throw new Error(
-      "resourceId is required. Pass the id returned by mindvault_publish (e.g. 'cm7x8y9z').",
-    );
-  }
+  const resourceId = publishStatusTarget(args, publishOperationScope());
 
   const wait = normalizeWaitFlag(args.wait);
   const timeoutMs = normalizeTimeoutMs(args.timeoutMs);
@@ -2066,15 +2877,17 @@ export async function publishStatus(
     wait,
     timeoutMs,
     intervalMs,
-    fetchStatus: fetchPublishStatusData,
+    fetchStatus: (id) => fetchPublishStatusData(id, signal),
     onProgress,
     sleep: sleepMs,
+    signal,
   });
 
   const snapshot = buildPublishStatusSnapshot(resourceId, data, {
     polled: wait,
     attempts,
     timedOut,
+    operationId: publishOperationIdFor(resourceId),
   });
   return JSON.stringify(snapshot, null, 2);
 }
@@ -2082,6 +2895,7 @@ export async function publishStatus(
 export async function subscribeResourceHandler(
   args: {
     resourceId?: string;
+    cursor?: string;
     wait?: unknown;
     timeoutMs?: unknown;
     intervalMs?: unknown;
@@ -2102,6 +2916,8 @@ export async function subscribeResourceHandler(
   const snapshot: ResourceSubscriptionSnapshot = await subscribeResource(
     {
       resourceId,
+      cursor: args.cursor?.trim() || undefined,
+      context: catalogCacheContext(),
       wait,
       timeoutMs,
       intervalMs,
@@ -2200,27 +3016,51 @@ async function publish(args: {
       "pay the content verification fee",
     );
     if (shortMsg) {
-      return `${shortMsg}\n(Resource created with id ${resource.id}; verify it later once funded.)`;
+      return `${shortMsg}\n(Resource created with id ${resource.id}, operationId ${publishOperationIdFor(resource.id)}; verify it later once funded.)`;
     }
   }
 
   const paidFetch = makePaidFetch(wallet);
 
-  const verifyRes = await paidFetch(`${BASE_URL}/verify-content`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      content: `Title: ${args.title}\nDescription: ${args.description ?? ""}\nURL: ${args.externalUrl}`,
-      resourceId: resource.id,
-    }),
-  });
+  let verifyRes: Response;
+  try {
+    verifyRes = await paidFetch(`${BASE_URL}/verify-content`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        content: `Title: ${args.title}\nDescription: ${args.description ?? ""}\nURL: ${args.externalUrl}`,
+        resourceId: resource.id,
+      }),
+    });
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      try {
+        const snapshot = await publishStatus({ resourceId: resource.id });
+        return [
+          `Resource created (id: ${resource.id}) but verification timed out (ambiguous).`,
+          `The server may have committed the verification despite the lost response; no duplicate publish was attempted by the client.`,
+          `Resolved status (check before retrying):`,
+          snapshot,
+          `Retry only after confirming the verification status with mindvault_publish_status. Do not resubmit this publish blindly.`,
+        ].join("\n");
+      } catch {
+        return [
+          `Resource created (id: ${resource.id}) but verification timed out (ambiguous).`,
+          `Status could not be resolved automatically. Run mindvault_publish_status with operationId "${publishOperationIdFor(resource.id)}" (or resourceId "${resource.id}") before retrying — do not blindly re-publish (it may already be verified/registered).`,
+        ].join("\n");
+      }
+    }
+    throw mcpError(
+      mapTransportError({ operation: "Publish verification failed", source: "x402", error: err }),
+    );
+  }
   metrics.recordPayment(verifyRes.ok);
 
   const verifyData = await verifyRes.json().catch(() => null);
 
   if (!verifyRes.ok) {
     return (
-      `Resource created (id: ${resource.id}) but verification payment failed.\n` +
+      `Resource created (id: ${resource.id}, operationId: ${publishOperationIdFor(resource.id)}) but verification payment failed.\n` +
       `Status: ${verifyRes.status}\n${JSON.stringify(verifyData)}`
     );
   }
@@ -2239,10 +3079,34 @@ async function publish(args: {
       .join("\n");
   }
 
-  const registerRes = await jsonFetch(`${BASE_URL}/resources/${resource.id}/register`, {
-    method: "POST",
-    headers: { "x-api-key": apiKey },
-  });
+  let registerRes: ApiResponse<any>;
+  try {
+    registerRes = await jsonFetch(`${BASE_URL}/resources/${resource.id}/register`, {
+      method: "POST",
+      headers: { "x-api-key": apiKey },
+    });
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      try {
+        const snapshot = await publishStatus({ resourceId: resource.id });
+        return [
+          `Resource created and verification attempted for "${resource.id}"; on-chain registration timed out (ambiguous).`,
+          `The server may have already registered it despite the lost response.`,
+          `Resolved status (check before retrying):`,
+          snapshot,
+          `Retry registration only after confirming status with mindvault_publish_status / mindvault_registry_lookup. Do not submit blindly.`,
+        ].join("\n");
+      } catch {
+        return [
+          `Resource created and verification attempted for "${resource.id}"; on-chain registration timed out (ambiguous).`,
+          `Status could not be resolved automatically. Run mindvault_publish_status with operationId "${publishOperationIdFor(resource.id)}" (or resourceId "${resource.id}") before retrying registration — avoid duplicate registration.`,
+        ].join("\n");
+      }
+    }
+    throw mcpError(
+      mapTransportError({ operation: "On-chain registration failed", source: "api", error: err }),
+    );
+  }
 
   const onchainStatus: string = registerRes.ok
     ? (registerRes.data.onchainStatus ?? "registered")
@@ -2293,6 +3157,8 @@ async function publish(args: {
     changedFields: ["id", "title", "price", "accessUrl", "verificationStatus", "onchainStatus"],
     txHash: onchainTxHash,
     failureGuidance: failureGuidance.length > 0 ? failureGuidance : null,
+    // Resume mindvault_publish_status polling with this after a reconnect (#1250).
+    operationId: publishOperationIdFor(resource.id),
   };
 
   recordResourceHistory({
@@ -2373,12 +3239,21 @@ export async function buy(
     : null;
 
   const paidFetch = makePaidFetch(wallet);
+  const clientIdempotencyKey = `buy:${resourceId}:${randomUUID()}`;
   let res: Response;
   try {
     await onProgress?.(2, 4, "Submitting payment");
-    res = await paidFetch(`${BASE_URL}/resources/${resourceId}`);
+    res = await paidFetch(`${BASE_URL}/resources/${resourceId}`, {
+      headers: { "Idempotency-Key": clientIdempotencyKey },
+    });
   } catch (err) {
     metrics.recordPayment(false);
+    if (err instanceof PriceChangedCeilingError) {
+      // Price changed between preview and x402 challenge — the agent must
+      // re-authorize. Return a structured refusal (same shape as ceiling
+      // exceeded on preview) so the error is actionable without a stack trace.
+      return `Payment blocked: the server's price changed after the preview.\n` + err.message;
+    }
     throw mcpError(mapTransportError({ operation: "Buy failed", source: "x402", error: err }));
   }
   metrics.recordPayment(res.ok);
@@ -2388,7 +3263,11 @@ export async function buy(
       operation: `Buy failed [${res.status}]`,
       source: "x402",
       status: res.status,
-      data: text,
+      data: parseUpstreamErrorBody({
+        status: res.status,
+        headers: responseHeaderBag(res),
+        body: text,
+      }),
     });
   }
   const afterData = await res.json();
@@ -2411,6 +3290,7 @@ export async function buy(
       network: NETWORK,
       txHash,
       receiptRef: receipt?.paymentId != null ? String(receipt.paymentId) : null,
+      clientIdempotencyKey,
       ...(title ? { title } : {}),
     });
     recordResourceHistory({
@@ -2613,6 +3493,144 @@ export function usdcToStroops(usdc: string): bigint {
   return stroops;
 }
 
+type RegistryResourceUpdate = { kind: "freeze" } | { kind: "royalty"; recipient: string | null };
+
+async function updateRegistryResource(
+  resourceId: string,
+  update: RegistryResourceUpdate,
+): Promise<string> {
+  const wallet = requireWallet();
+  const operation = update.kind === "freeze" ? "Freeze metadata" : "Set royalty recipient";
+  const details = update.kind === "royalty" ? { royaltyRecipient: update.recipient } : {};
+  if (_isMock()) {
+    return JSON.stringify({
+      status: "success",
+      ...txPhaseFields("settled"),
+      resourceId,
+      ...details,
+      txHash: `MOCK_TX_${update.kind.toUpperCase()}_${resourceId}`,
+    });
+  }
+
+  const client = createLimitedRegistryClient({
+    contractId: REGISTRY_CONTRACT_ID,
+    rpcUrl: SOROBAN_RPC_URL,
+    networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+    publicKey: wallet.publicKey,
+  });
+
+  const context = `${operation} failed for resource "${resourceId}"`;
+  let tx: Awaited<ReturnType<typeof client.freeze_metadata>>;
+  try {
+    tx =
+      update.kind === "freeze"
+        ? await client.freeze_metadata({ id: resourceId })
+        : await client.set_royalty_recipient({
+            id: resourceId,
+            recipient: update.recipient ?? undefined,
+          });
+  } catch (error) {
+    throw mcpError(
+      isTimeoutError(error)
+        ? mapTransportError({ operation: context, source: "soroban", error })
+        : mapRegistryError({ operation: context, message: safeErrorMessage(error) }),
+    );
+  }
+
+  if (tx.result.isErr()) {
+    const err = tx.result.unwrapErr();
+    throw mcpError(
+      mapRegistryError({
+        operation: context,
+        message: err.message,
+        notFound: err.message === RegistryErrors[2].message,
+      }),
+    );
+  }
+
+  const { Keypair, Transaction } = await import("@stellar/stellar-sdk");
+  const keypair = Keypair.fromSecret(wallet.secretKey);
+  let txHash: string | null;
+  try {
+    ({ txHash } = await signAndSendTracked((watcher) =>
+      tx.signAndSend({
+        signTransaction: async (xdr: string) => {
+          const stellarTx = new Transaction(xdr, REGISTRY_NETWORK_PASSPHRASE);
+          assertTransactionFeeWithinCeiling({ feeStroops: stellarTx.fee });
+          stellarTx.sign(keypair);
+          return { signedTxXdr: stellarTx.toXDR() };
+        },
+        watcher,
+      }),
+    ));
+  } catch (error) {
+    if (error instanceof SubmittedTransactionUnconfirmed) {
+      return JSON.stringify(submittedUnconfirmedResult(operation, resourceId, error, details));
+    }
+    throw mcpError(
+      mapRegistryError({
+        operation: `${operation} submission failed for resource "${resourceId}"`,
+        message: safeErrorMessage(error),
+      }),
+    );
+  }
+
+  return JSON.stringify({
+    status: "success",
+    ...txPhaseFields("settled"),
+    resourceId,
+    ...details,
+    txHash,
+  });
+}
+
+async function feeConfig(): Promise<string> {
+  const context = {
+    source: "on-chain",
+    contract: REGISTRY_CONTRACT_ID,
+    network: REGISTRY_NETWORK_PASSPHRASE,
+    rpc: SOROBAN_RPC_URL,
+  };
+  const client = createLimitedRegistryClient({
+    contractId: REGISTRY_CONTRACT_ID,
+    rpcUrl: SOROBAN_RPC_URL,
+    networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+  });
+  let config: Awaited<ReturnType<typeof client.get_fee_config>>["result"];
+  try {
+    config = _isMock()
+      ? { platform_fee_bps: 250, royalty_bps: 500, fee_recipient: undefined }
+      : (await client.get_fee_config()).result;
+  } catch (error) {
+    throw mcpError(
+      mapTransportError({
+        operation: "Read fee config failed",
+        source: "soroban",
+        error,
+      }),
+    );
+  }
+  if (!config) {
+    return JSON.stringify({ ...context, configured: false, message: "Fee config is not set." });
+  }
+
+  const platformFeeBps = config.platform_fee_bps;
+  const royaltyBps = config.royalty_bps;
+  const totalFeeBps = platformFeeBps + royaltyBps;
+  const creatorPayoutBps = 10_000 - totalFeeBps;
+  return JSON.stringify({
+    ...context,
+    source: _isMock() ? "on-chain (mock)" : context.source,
+    configured: true,
+    platformFeeBps,
+    royaltyBps,
+    totalFeeBps,
+    creatorPayoutBps,
+    creatorPayoutPercent: (creatorPayoutBps / 100).toFixed(2),
+    feeRecipient: config.fee_recipient ?? null,
+  });
+}
+
 export async function updateMetadata(resourceId: string, metadata: string): Promise<string> {
   const wallet = requireWallet();
 
@@ -2625,7 +3643,7 @@ export async function updateMetadata(resourceId: string, metadata: string): Prom
 
   if (_isMock()) return mockUpdateMetadata(resourceId, normalizedMetadata);
 
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -2710,6 +3728,7 @@ export async function updateMetadata(resourceId: string, metadata: string): Prom
   return JSON.stringify(
     {
       status: "success",
+      ...txPhaseFields("settled"),
       resourceId,
       metadata,
       txHash,
@@ -2725,7 +3744,7 @@ export async function setPrice(resourceId: string, price: string): Promise<strin
 
   const stroops = usdcToStroops(price);
 
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -2810,6 +3829,7 @@ export async function setPrice(resourceId: string, price: string): Promise<strin
   return JSON.stringify(
     {
       status: "success",
+      ...txPhaseFields("settled"),
       resourceId,
       price,
       txHash,
@@ -2823,7 +3843,7 @@ export async function transferOwnership(resourceId: string, newCreator: string):
   const wallet = requireWallet();
   if (_isMock()) return mockTransferOwnership(resourceId, newCreator);
 
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -2908,6 +3928,7 @@ export async function transferOwnership(resourceId: string, newCreator: string):
   return JSON.stringify(
     {
       status: "success",
+      ...txPhaseFields("settled"),
       resourceId,
       newCreator,
       txHash,
@@ -2921,7 +3942,7 @@ export async function setListed(resourceId: string, listed: boolean): Promise<st
   const wallet = requireWallet();
   if (_isMock()) return mockSetListed(resourceId, listed);
 
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -2998,6 +4019,7 @@ export async function setListed(resourceId: string, listed: boolean): Promise<st
   return JSON.stringify(
     {
       status: "success",
+      ...txPhaseFields("settled"),
       resourceId,
       listed,
       txHash,
@@ -3011,7 +4033,7 @@ export async function setTags(resourceId: string, tags: string[]): Promise<strin
   const wallet = requireWallet();
   if (_isMock()) return mockSetTags(resourceId, tags);
 
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -3075,6 +4097,7 @@ export async function setTags(resourceId: string, tags: string[]): Promise<strin
         `Tags submitted for resource "${resourceId}" but not confirmed.`,
         `Tags: ${tags.length > 0 ? tags.join(", ") : "(none)"}`,
         `Tx hash: ${err.txHash}`,
+        `Reason: ${err.reason}`,
         submittedUnconfirmedResult("Set tags", resourceId, err).message,
       ].join("\n");
     }
@@ -3094,7 +4117,9 @@ export async function setTags(resourceId: string, tags: string[]): Promise<strin
 }
 
 export async function registryLookup(resourceId: string): Promise<string> {
-  const client = createRegistryClient({
+  if (_isMock())
+    return mockRegistryLookup(resourceId, REGISTRY_CONTRACT_ID, currentWallet()?.publicKey);
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -3179,7 +4204,7 @@ export async function pendingTransfer(resourceId: string): Promise<string> {
   }
 
   // Confirm the resource exists on-chain first.
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -3232,7 +4257,7 @@ export async function pendingTransfer(resourceId: string): Promise<string> {
 
     const keyBase64 = ledgerKey.toXDR("base64");
 
-    const rpcRes = await fetch(SOROBAN_RPC_URL, {
+    const rpcRes = await httpFetch(SOROBAN_RPC_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -3312,7 +4337,7 @@ export async function registryList(start: number, limit: number): Promise<string
   if (_isMock())
     return mockRegistryList(start, limit, REGISTRY_CONTRACT_ID, currentWallet()?.publicKey);
 
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -3381,10 +4406,179 @@ export async function registryList(start: number, limit: number): Promise<string
   );
 }
 
+/**
+ * Compact summary of an on-chain resource, as the registry read tools return
+ * it. `state` is the contract's lifecycle state, so a caller can tell a
+ * delisted resource from a frozen one without a second lookup.
+ */
+function registryResourceSummary(resource: Resource) {
+  const priceUsdc = stroopsToUsdc(BigInt(resource.price as unknown as bigint));
+  return {
+    id: resource.id,
+    creator: resource.creator,
+    price: `${priceUsdc} USDC`,
+    metadata: resource.metadata,
+    listed: resource.listed,
+    state: resource.state.tag,
+    tags: resource.tags,
+  };
+}
+
+/**
+ * One page of a creator's on-chain resources, filtered by listing and
+ * lifecycle state (contract `list_by_creator_page_filtered`).
+ *
+ * The cursor is an opaque token: the contract's `IdCursor` is encoded and
+ * handed back untouched, so an agent cannot corrupt its own pagination.
+ */
+export async function registryCreatorPage(
+  creator: string,
+  cursorToken: string | undefined,
+  limit: number,
+  listed: boolean | undefined,
+  state: string | undefined,
+): Promise<string> {
+  if (_isMock())
+    return mockRegistryCreatorPage(
+      creator,
+      cursorToken,
+      limit,
+      listed,
+      state,
+      REGISTRY_CONTRACT_ID,
+      currentWallet()?.publicKey,
+    );
+
+  const decoded =
+    cursorToken === undefined
+      ? ({ ok: true, cursor: { tag: "Start", values: undefined } } as const)
+      : decodeIdCursor(cursorToken);
+  if (!decoded.ok) {
+    throw mcpError(
+      cursorMappedError({
+        operation: "Creator page rejected",
+        reason: decoded.reason,
+        error: decoded.error,
+        source: "soroban",
+      }),
+    );
+  }
+
+  const client = createLimitedRegistryClient({
+    contractId: REGISTRY_CONTRACT_ID,
+    rpcUrl: SOROBAN_RPC_URL,
+    networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+  });
+
+  let page: IdPage;
+  try {
+    const tx = await client.list_by_creator_page_filtered({
+      creator,
+      cursor: decoded.cursor as IdCursor,
+      limit,
+      listed,
+      state:
+        state === undefined
+          ? undefined
+          : ({ tag: state, values: undefined } as unknown as ResourceState),
+    });
+    page = tx.result;
+  } catch (err: unknown) {
+    throw mcpError(
+      mapTransportError({
+        operation: `On-chain creator page failed (contract ${REGISTRY_CONTRACT_ID}, RPC ${SOROBAN_RPC_URL}, creator ${creator}, limit ${limit})`,
+        source: "soroban",
+        error: err,
+      }),
+    );
+  }
+
+  const items = page.items.map(registryResourceSummary);
+  const nextCursor =
+    page.next_cursor.tag === "End" ? null : encodeIdCursor(page.next_cursor as IdCursor);
+
+  return JSON.stringify(
+    {
+      source: "on-chain",
+      creator,
+      count: items.length,
+      resources: items,
+      nextCursor,
+      message:
+        items.length === 0
+          ? `No on-chain resources matched for creator ${creator}. The filters may exclude everything the creator owns; try mindvault_registry_creator_page without a state or listed filter.`
+          : undefined,
+      contract: REGISTRY_CONTRACT_ID,
+      network: REGISTRY_NETWORK_PASSPHRASE,
+      rpc: SOROBAN_RPC_URL,
+    },
+    null,
+    2,
+  );
+}
+
+/**
+ * Bounded search over the on-chain catalog for resources whose tag starts
+ * with a prefix (contract `search_by_tag_prefix`).
+ *
+ * The cursor is a catalog index, not a match count: it names the slot the
+ * scan resumes at, so a page that matched nothing still advances.
+ */
+export async function registryTagSearch(
+  prefix: string,
+  cursor: number,
+  limit: number,
+): Promise<string> {
+  if (_isMock()) return mockRegistryTagSearch(prefix, cursor, limit, REGISTRY_CONTRACT_ID);
+
+  const client = createLimitedRegistryClient({
+    contractId: REGISTRY_CONTRACT_ID,
+    rpcUrl: SOROBAN_RPC_URL,
+    networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+  });
+
+  let page: CatalogPage;
+  try {
+    const tx = await client.search_by_tag_prefix({ prefix, cursor, limit });
+    page = tx.result;
+  } catch (err: unknown) {
+    throw mcpError(
+      mapTransportError({
+        operation: `On-chain tag search failed (contract ${REGISTRY_CONTRACT_ID}, RPC ${SOROBAN_RPC_URL}, prefix ${prefix}, cursor ${cursor}, limit ${limit})`,
+        source: "soroban",
+        error: err,
+      }),
+    );
+  }
+
+  const items = page.items.map(registryResourceSummary);
+
+  return JSON.stringify(
+    {
+      source: "on-chain",
+      prefix,
+      cursor,
+      limit,
+      count: items.length,
+      resources: items,
+      nextCursor: page.next_cursor ?? null,
+      message:
+        items.length === 0
+          ? `No on-chain resources carry a tag starting with "${prefix}". The scan may have passed the matching entries; continue with nextCursor, or use mindvault_registry_list to see the whole catalog.`
+          : undefined,
+      contract: REGISTRY_CONTRACT_ID,
+      network: REGISTRY_NETWORK_PASSPHRASE,
+      rpc: SOROBAN_RPC_URL,
+    },
+    null,
+    2,
+  );
+}
+
 export async function registryCount(creator?: string): Promise<string> {
   if (_isMock()) return mockRegistryCount(creator, REGISTRY_CONTRACT_ID);
 
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -3489,7 +4683,31 @@ export async function recoverCatalogCache(): Promise<string> {
   );
 }
 
-function registryInfo(): string {
+async function registryInfo(): Promise<string> {
+  // Run the schema check using the in-memory cache (60 s TTL) so a repeated
+  // call within the same session is free. On a cache miss it makes one RPC
+  // call; on network failure it falls back gracefully to status "error".
+  const schemaCheck = await checkRegistrySchema({
+    contractId: REGISTRY_CONTRACT_ID,
+    rpcUrl: SOROBAN_RPC_URL,
+    networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+    network: STELLAR_NETWORK,
+  });
+
+  const schemaVersion: {
+    detected: number | null;
+    supported: number[];
+    current: number;
+    status: "supported" | "unsupported" | "error" | "unchecked";
+  } = {
+    detected: schemaCheck.detectedVersion ?? null,
+    supported: [...schemaCheck.supportedVersions],
+    current: CURRENT_RESOURCE_SCHEMA_VERSION,
+    status: !REGISTRY_CONTRACT_ID
+      ? "unchecked"
+      : (schemaCheck.status as "supported" | "unsupported" | "error"),
+  };
+
   const info: {
     contractId: string;
     networkPassphrase: string;
@@ -3498,6 +4716,7 @@ function registryInfo(): string {
     x402Network: string;
     resourceFields: (keyof Resource)[];
     mainnetDiagnostics: string;
+    schemaVersion: typeof schemaVersion;
   } = {
     contractId: REGISTRY_CONTRACT_ID,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -3511,8 +4730,45 @@ function registryInfo(): string {
       registryContractId: REGISTRY_CONTRACT_ID,
       allowMainnetEnv: mainnetAllowedFromEnv(),
     }),
+    schemaVersion,
   };
   return JSON.stringify(info, null, 2);
+}
+
+/**
+ * Explain a vault-registry contract error code (#1021).
+ *
+ * A failed Soroban invocation reports a number, and the number alone does not
+ * say whether to look the resource up, wait out a pause, or stop. This turns
+ * it into the contract's own description, the retry verdict, and the one
+ * step that recovers.
+ *
+ * Neither or both identifiers is an argument error, not an unknown code: the
+ * caller has not said which failure they mean.
+ */
+export function explainErrorCode(code?: number, name?: string): string {
+  if (code === undefined && name === undefined) {
+    throw new ToolValidationError("mindvault_explain_error_code", [
+      {
+        field: "code",
+        code: "missing_required",
+        message:
+          'exactly one of "code" or "name" is required — pass the on-chain error number or the contract error name.',
+      },
+    ]);
+  }
+  if (code !== undefined && name !== undefined) {
+    throw new ToolValidationError("mindvault_explain_error_code", [
+      {
+        field: "code",
+        code: "unknown_argument",
+        message:
+          'pass either "code" or "name", not both — a code and a name that disagree cannot both be right.',
+      },
+    ]);
+  }
+  const explanation = explainRegistryError({ code: code ?? null, name: name ?? null });
+  return JSON.stringify(explanation, null, 2);
 }
 
 export async function checkConsistency(
@@ -3530,7 +4786,7 @@ export async function checkConsistency(
   let onchainData: any = null;
   let onchainError: string | null = null;
   try {
-    const client = createRegistryClient({
+    const client = createLimitedRegistryClient({
       contractId: REGISTRY_CONTRACT_ID,
       rpcUrl: SOROBAN_RPC_URL,
       networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -3647,12 +4903,14 @@ export async function verifyAttestation(
 
   let registeredAttestationHash: string | null;
   try {
-    registeredAttestationHash = await getAttestationHash({
-      contractId: REGISTRY_CONTRACT_ID,
-      rpcUrl: SOROBAN_RPC_URL,
-      networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
-      resourceId,
-    });
+    registeredAttestationHash = await withUpstreamSlot(() =>
+      getAttestationHash({
+        contractId: REGISTRY_CONTRACT_ID,
+        rpcUrl: SOROBAN_RPC_URL,
+        networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+        resourceId,
+      }),
+    );
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     if (/does not expose get_attestation_hash/.test(message)) {
@@ -3706,56 +4964,24 @@ export async function verifyAttestation(
  * USDC contract IDs, and warnings for environment variable overrides that
  * diverge from presets.
  */
-export function networkProfile(): string {
-  const warnings: string[] = [];
-
-  const usdcContractId = process.env.USDC_CONTRACT_ID ?? networkPreset.usdcSacContractId;
-  if (
-    process.env.USDC_CONTRACT_ID &&
-    process.env.USDC_CONTRACT_ID !== networkPreset.usdcSacContractId
-  ) {
-    warnings.push(
-      `USDC_CONTRACT_ID overrides preset (${networkPreset.usdcSacContractId} → ${process.env.USDC_CONTRACT_ID})`,
-    );
+export function networkProfile(sections?: readonly string[]): string {
+  try {
+    const profile = buildNetworkProfile(process.env, {
+      sections,
+      timeouts: describeTimeouts(TIMEOUTS),
+      retries: describeRetryPolicy(RETRY_POLICY),
+    }) as NetworkProfile;
+    return JSON.stringify(profile, null, 2);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw mcpError({
+      source: "api",
+      category: "validation",
+      summary: `Network profile failed: ${message}`,
+      detail: message,
+      action: "Pass only supported sections: network, endpoints, contracts, policies, diagnostics.",
+    });
   }
-  if (process.env.SOROBAN_RPC_URL && process.env.SOROBAN_RPC_URL !== networkPreset.sorobanRpcUrl) {
-    warnings.push(
-      `SOROBAN_RPC_URL overrides preset (${networkPreset.sorobanRpcUrl} → ${process.env.SOROBAN_RPC_URL})`,
-    );
-  }
-  if (process.env.HORIZON_URL && process.env.HORIZON_URL !== networkPreset.horizonUrl) {
-    warnings.push(
-      `HORIZON_URL overrides preset (${networkPreset.horizonUrl} → ${process.env.HORIZON_URL})`,
-    );
-  }
-  if (
-    process.env.VAULT_REGISTRY_CONTRACT_ID &&
-    networkPreset.defaultRegistryContractId &&
-    process.env.VAULT_REGISTRY_CONTRACT_ID !== networkPreset.defaultRegistryContractId
-  ) {
-    warnings.push(
-      `VAULT_REGISTRY_CONTRACT_ID overrides preset (${networkPreset.defaultRegistryContractId} → ${process.env.VAULT_REGISTRY_CONTRACT_ID})`,
-    );
-  }
-  if (process.env.NETWORK && process.env.NETWORK !== networkPreset.x402Network) {
-    warnings.push(
-      `NETWORK overrides preset (${networkPreset.x402Network} → ${process.env.NETWORK})`,
-    );
-  }
-
-  const profile = {
-    stellarNetwork: STELLAR_NETWORK,
-    x402Network: NETWORK,
-    sorobanRpcUrl: SOROBAN_RPC_URL,
-    horizonUrl: HORIZON_URL,
-    registryContractId: REGISTRY_CONTRACT_ID,
-    usdcContractId,
-    timeouts: describeTimeouts(TIMEOUTS),
-    retries: describeRetryPolicy(RETRY_POLICY),
-    warnings,
-  };
-
-  return JSON.stringify(profile, null, 2);
 }
 
 // ── #883: Client config emitter ──────────────────────────────────────────────
@@ -3889,12 +5115,14 @@ export function clientConfig(client?: string): string {
  */
 async function checkBindings(): Promise<string> {
   if (_isMock()) return "Mock mode: contract binding check skipped (no live RPC).";
-  const result = await checkContractBindings({
-    contractId: REGISTRY_CONTRACT_ID,
-    rpcUrl: SOROBAN_RPC_URL,
-    networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
-    network: STELLAR_NETWORK,
-  });
+  const result = await withUpstreamSlot(() =>
+    checkContractBindings({
+      contractId: REGISTRY_CONTRACT_ID,
+      rpcUrl: SOROBAN_RPC_URL,
+      networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+      network: STELLAR_NETWORK,
+    }),
+  );
   return result.message;
 }
 
@@ -3956,20 +5184,32 @@ const STATE_MUTATING_TOOLS = new Set([
 
 const stateMutex = new Mutex();
 
-async function dispatchToolOutcome(
+function dispatchToolOutcome(
   name: string,
   rawArgs: unknown,
   onProgress?: (progress: number, total?: number, message?: string) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<ToolOutcome> {
+  return runWithRetryBudget(TOOL_RETRY_BUDGET, () =>
+    executeTool(name, rawArgs, onProgress, signal),
+  );
+}
+
+async function executeTool(
+  name: string,
+  rawArgs: unknown,
+  onProgress?: (progress: number, total?: number, message?: string) => Promise<void>,
+  signal?: AbortSignal,
 ): Promise<ToolOutcome> {
   if (!isDispatchableTool(name)) {
     throw new UnknownToolError(name);
   }
 
-  // Read-only mode is checked before argument validation (#593): when the
-  // server cannot run this tool at all, a malformed-arguments error would be
-  // a misleading thing to report, and the refusal does not depend on the
-  // arguments being well-formed.
+  // Operator-scoped gates are checked before argument validation (#593, #1199):
+  // when the server cannot run this tool at all, a malformed-arguments error
+  // would be misleading, and neither refusal depends on the arguments.
   assertToolAllowedInReadOnlyMode(name, process.env);
+  assertToolAllowedInAllowlist(name, process.env);
 
   const rawRecord =
     typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs)
@@ -3983,7 +5223,13 @@ async function dispatchToolOutcome(
     name in TOOL_ARGUMENT_SPECS && !isDryRunCall ? validateToolArgs(name, rawArgs) : {};
   const dryRunArgs = isDryRunCall ? (rawRecord as ValidatedArgs) : args;
 
-  if (!(name === "mindvault_terms" && rawRecord.operation === "get")) {
+  // `mindvault_terms` is gated as the setter it can be; its `get` branch is a
+  // plain registry read and is exempt from both spend guardrails.
+  const isTermsRead = name === "mindvault_terms" && rawRecord.operation === "get";
+  const isDestructivePreview =
+    (name === "mindvault_reset" || name === "mindvault_import_wallet") &&
+    !isTruthyConfirm(rawRecord.confirm);
+  if (!isTermsRead) {
     assertMainnetMutationAllowed(NETWORK, name, rawRecord);
   }
 
@@ -3991,12 +5237,22 @@ async function dispatchToolOutcome(
   // guardrail above (which only fires on pubnet) and from the auto-pay ceiling
   // in buy() (which only fires above an amount); a call may have to satisfy
   // all three. Off unless MINDVAULT_CONFIRM_PAID_OPERATIONS says otherwise.
-  assertPaidOperationConfirmed({
-    toolName: name,
-    args: rawRecord,
-    dryRun: isDryRunCall,
-    env: process.env,
-  });
+  if (!isTermsRead) {
+    assertPaidOperationConfirmed({
+      toolName: name,
+      args: rawRecord,
+      dryRun: isDryRunCall,
+      env: process.env,
+    });
+  }
+
+  if (!isTermsRead && !isDestructivePreview) {
+    assertDestructiveOperationConfirmed({
+      toolName: name,
+      args: rawRecord,
+      env: process.env,
+    });
+  }
 
   if (API_MUTATION_TOOLS.has(name) && !isDryRunCall) {
     await assertApiReachableFor(name);
@@ -4013,6 +5269,8 @@ async function dispatchToolOutcome(
         );
       case "mindvault_wallet_info":
         return walletInfoOutcome();
+      case "mindvault_wallet_allowance":
+        return walletAllowanceOutcome();
       case "mindvault_use_profile":
         return useProfileOutcome(requiredString(args, "name"));
       case "mindvault_switch_network_profile":
@@ -4035,13 +5293,22 @@ async function dispatchToolOutcome(
         return parsed.ok ? searchOutcome(parsed.filters) : parsed.error;
       }
       case "mindvault_preview":
-        return preview(requiredString(args, "resourceId"));
+        return preview(requiredString(args, "resourceId"), flag(args, "bypassCache"));
       case "mindvault_register":
         return register(
           requiredString(args, "name"),
           requiredString(args, "email"),
           optionalString(args, "walletAddress"),
         );
+      case "mindvault_verify_publisher": {
+        const result = await verifyPublisherStatus({
+          walletAddress: optionalString(args, "walletAddress"),
+        });
+        return {
+          text: JSON.stringify(result, null, 2),
+          structured: result as unknown as Record<string, unknown>,
+        };
+      }
       case "mindvault_publish":
         return publish({
           title: requiredString(dryRunArgs, "title"),
@@ -4051,7 +5318,20 @@ async function dispatchToolOutcome(
           dryRun: flag(dryRunArgs, "dryRun"),
         });
       case "mindvault_publish_status":
-        return publishStatus(rawRecord, onProgress);
+        return publishStatus(rawRecord, onProgress, signal);
+      case "mindvault_subscribe_resource":
+        return subscribeResourceHandler(
+          {
+            resourceId: args.resourceId as string,
+            cursor: args.cursor as string | undefined,
+            wait: args.wait,
+            timeoutMs: args.timeoutMs,
+            intervalMs: args.intervalMs,
+          },
+          onProgress,
+        );
+      case "mindvault_publish_batch_preview":
+        return previewPublishBatch(args);
       case "mindvault_publish_batch": {
         const batchItems = rawRecord.items;
         if (!Array.isArray(batchItems) || batchItems.length === 0) {
@@ -4071,6 +5351,12 @@ async function dispatchToolOutcome(
               `mindvault_publish_batch: items[${i}].price must be a non-empty string.`,
             );
           }
+          // Same amount rules as mindvault_publish (#1252): no exponent, no
+          // sign, at most 7 decimal places, above zero.
+          const priceCheck = checkUsdcAmountInput(item.price, { positive: true });
+          if (!priceCheck.ok) {
+            throw new Error(`mindvault_publish_batch: items[${i}].price: ${priceCheck.message}`);
+          }
           if (typeof item.externalUrl !== "string" || item.externalUrl.trim() === "") {
             throw new Error(
               `mindvault_publish_batch: items[${i}].externalUrl must be a non-empty string.`,
@@ -4079,7 +5365,7 @@ async function dispatchToolOutcome(
           return {
             title: item.title,
             description: typeof item.description === "string" ? item.description : undefined,
-            price: item.price,
+            price: item.price.trim(),
             externalUrl: item.externalUrl,
           };
         });
@@ -4096,6 +5382,7 @@ async function dispatchToolOutcome(
           args.timeoutMs,
           args.intervalMs,
           args.waitPolicy,
+          signal,
         );
       case "mindvault_buy_lease":
         return buyLease(requiredString(args, "resourceId"), requiredString(args, "tier"), {
@@ -4106,12 +5393,23 @@ async function dispatchToolOutcome(
       case "mindvault_lease_status":
         return leaseStatus(requiredString(args, "resourceId"), optionalString(args, "holder"));
       case "mindvault_purchase_history":
-        return purchaseHistoryTool(rawRecord);
+        return purchaseHistoryTool(args, { profile: activeProfileName });
       case "mindvault_export_receipts":
         return exportReceiptsToolWithTimeout(
           rawRecord,
           timeoutForTool("mindvault_export_receipts", "http", TIMEOUTS, TOOL_TIMEOUTS),
         );
+      case "mindvault_verify_receipt":
+        return JSON.stringify(
+          verifyPaymentReceipt(
+            args.receipt,
+            args.expected as PaymentReceiptExpectations | undefined,
+          ),
+          null,
+          2,
+        );
+      case "mindvault_spending_summary":
+        return spendingSummaryTool(rawRecord, { profile: activeProfileName });
       case "mindvault_register_onchain":
         return registerOnchain(requiredString(args, "resourceId"), onProgress);
       case "mindvault_agent_status":
@@ -4126,7 +5424,7 @@ async function dispatchToolOutcome(
           flag(args, "confirmMainnet"),
         );
       case "mindvault_network_profile":
-        return networkProfile();
+        return networkProfile(Array.isArray(args.sections) ? args.sections : undefined);
       case "mindvault_check_bindings":
         return checkBindings();
       case "mindvault_check_consistency":
@@ -4134,6 +5432,8 @@ async function dispatchToolOutcome(
           requiredString(args, "resourceId"),
           optionalString(args, "expectedMetadataHash"),
         );
+      case "mindvault_metadata_diff":
+        return metadataDiff(requiredString(args, "resourceId"));
       case "mindvault_verify_attestation":
         return verifyAttestation(
           requiredString(args, "resourceId"),
@@ -4141,6 +5441,21 @@ async function dispatchToolOutcome(
         );
       case "mindvault_registry_lookup":
         return registryLookup(requiredString(args, "resourceId"));
+      case "mindvault_contract_event_history":
+        return contractEventHistoryOutcome(
+          {
+            resourceId: requiredString(args, "resourceId"),
+            startLedger: optionalInt(args, "startLedger", 0) || undefined,
+            cursor: optionalString(args, "cursor"),
+            limit: optionalInt(args, "limit", CONTRACT_EVENT_HISTORY_DEFAULT_LIMIT),
+          },
+          { contractId: REGISTRY_CONTRACT_ID || undefined, fetch: sorobanRpcFetch },
+        );
+      case "mindvault_explain_error_code":
+        return explainErrorCode(
+          args.code === undefined ? undefined : Number(args.code),
+          optionalString(args, "name"),
+        );
       case "mindvault_batch_catalog_lookup":
         return batchCatalogLookupOutcome(
           requiredStringArray(args, "resourceIds"),
@@ -4155,12 +5470,31 @@ async function dispatchToolOutcome(
         );
       case "mindvault_registry_count":
         return registryCount(optionalString(args, "creator"));
+      case "mindvault_registry_creator_page":
+        return registryCreatorPage(
+          requiredString(args, "creator"),
+          optionalString(args, "cursor"),
+          optionalInt(args, "limit", REGISTRY_LIST_DEFAULT_LIMIT),
+          optionalFlag(args, "listed"),
+          optionalString(args, "state"),
+        );
+      case "mindvault_registry_tag_search":
+        return registryTagSearch(
+          requiredString(args, "prefix"),
+          optionalInt(args, "cursor", REGISTRY_LIST_DEFAULT_START),
+          optionalInt(args, "limit", REGISTRY_LIST_DEFAULT_LIMIT),
+        );
       case "mindvault_update_metadata":
         return updateMetadata(requiredString(args, "resourceId"), requiredString(args, "metadata"));
       case "mindvault_set_price":
         return setPrice(requiredString(args, "resourceId"), requiredString(args, "price"));
       case "mindvault_transfer_ownership":
         return transferOwnership(
+          requiredString(args, "resourceId"),
+          requiredString(args, "newCreator"),
+        );
+      case "mindvault_prepare_ownership_transfer":
+        return prepareOwnershipTransfer(
           requiredString(args, "resourceId"),
           requiredString(args, "newCreator"),
         );
@@ -4172,6 +5506,21 @@ async function dispatchToolOutcome(
         return pendingTransfer(requiredString(args, "resourceId"));
       case "mindvault_set_listed":
         return setListed(requiredString(args, "resourceId"), flag(args, "listed"));
+      case "mindvault_freeze":
+        return updateRegistryResource(requiredString(args, "resourceId"), { kind: "freeze" });
+      case "mindvault_fee_config":
+        return feeConfig();
+      case "mindvault_royalty": {
+        const clear = flag(args, "clear");
+        const recipient = optionalString(args, "royaltyRecipient");
+        if (!clear && !recipient) {
+          throw new Error("royaltyRecipient is required unless clear is true.");
+        }
+        return updateRegistryResource(requiredString(args, "resourceId"), {
+          kind: "royalty",
+          recipient: clear ? null : (recipient ?? null),
+        });
+      }
       case "mindvault_set_tags":
         return setTags(requiredString(args, "resourceId"), requiredTagArray(args, "tags"));
       case "mindvault_tx_status":
@@ -4193,10 +5542,24 @@ async function dispatchToolOutcome(
         return restoreStateTool(requiredString(args, "blob"), requiredString(args, "passphrase"));
       case "mindvault_metrics":
         return toolMetrics(flag(args, "reset"), normalizeMetricsExportFormat(args.format));
+      case "mindvault_state_diagnostics":
+        return stateDiagnosticsOutcome();
       case "mindvault_check_state_permissions":
         return checkStatePermissionsTool();
       case "mindvault_registry_health":
         return registryHealth();
+      case "mindvault_rpc_health":
+        return rpcHealthOutcome();
+      case "mindvault_upstream_health":
+        return upstreamHealthOutcome(
+          Array.isArray(args.upstreams) ? (args.upstreams as UpstreamId[]) : undefined,
+          typeof args.timeoutMs === "number" ? args.timeoutMs : undefined,
+        );
+      case "mindvault_cache_chain_diff":
+        return cacheChainDiffOutcome(
+          Array.isArray(args.resourceIds) ? (args.resourceIds as string[]) : undefined,
+          typeof args.limit === "number" ? args.limit : undefined,
+        );
       case "mindvault_prewarm_catalog":
         return prewarmCatalogCache();
       case "mindvault_client_config":
@@ -4207,7 +5570,7 @@ async function dispatchToolOutcome(
         return importWallet({
           secretKey: optionalString(args, "secretKey"),
           profile: optionalString(args, "profile"),
-          persist: flag(args, "persist"),
+          confirm: flag(args, "confirm"),
         });
       case "mindvault_rotate_publisher_key":
         return rotatePublisherKey(optionalString(args, "profile"));
@@ -4215,6 +5578,16 @@ async function dispatchToolOutcome(
         return formatVerifyInstall(verifyInstall(process.env));
       case "mindvault_debug_bundle":
         return debugBundleTool(rawRecord);
+      case "mindvault_onchain_preflight":
+        return onchainPreflightTool(rawRecord);
+      case "mindvault_verify_deployment":
+        return deploymentVerificationTool(rawRecord);
+      case "mindvault_migration_preview":
+        return migrationPreviewTool(rawRecord);
+      case "mindvault_support_bundle":
+        return supportBundleTool(rawRecord);
+      case "mindvault_query_audit_log":
+        return queryAuditLogTool(rawRecord, process.env);
       case "mindvault_recover_catalog_cache":
         return recoverCatalogCache();
       case "mindvault_wallet_balances":
@@ -4336,17 +5709,29 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   // notification for this call goes out ahead of it and none after (#841).
   const progress =
     progressToken != null
-      ? scopeProgressToRequest(
-          createProgressEmitter({
-            token: progressToken,
-            // Stamped with a replay-safe event id per notification (#1061).
-            send: sequenceProgressNotifications(extra.sendNotification),
-          }),
-        )
+      ? (() => {
+          const throttled = throttleProgressEmitter(
+            createProgressEmitter({
+              token: progressToken,
+              // Stamped with a replay-safe event id per notification (#1061).
+              send: sequenceProgressNotifications(extra.sendNotification, undefined, {
+                toolName: name,
+              }),
+            }),
+            { minIntervalMs: resolveProgressMinIntervalMs(process.env) },
+          );
+          return scopeProgressToRequest(throttled.emit, { flush: throttled.flush });
+        })()
       : undefined;
+  // Local-only mode replaces the tool's own schema with the validation report
+  // schema, so enforceOutputContract validates what is actually returned.
+  const localValidation = localValidationEnabled(process.env);
+  const activeOutputSchema = localValidation
+    ? LOCAL_VALIDATION_OUTPUT_SCHEMA
+    : outputSchemaFor(name);
   try {
     const result = await measureTool(metrics, name, () =>
-      dispatchToolOutcome(name, args, progress?.emit),
+      dispatchToolOutcome(name, args, progress?.emit, extra?.signal),
     );
     // Opt-in structured telemetry stream (#891): one OTLP line to stderr per
     // tool call when MINDVAULT_METRICS_EXPORT_CONSOLE is set, so a log
@@ -4358,7 +5743,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     return enforceOutputContract(
       name,
       normalizeToolResult(name, result, hasOutputSchema),
-      outputSchemaFor(name),
+      activeOutputSchema,
     );
   } catch (err: any) {
     const mapped = mappedErrorOf(err);
@@ -4369,7 +5754,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
         isError: true,
         ...(mapped ? { structuredContent: { troubleshooting: troubleshootingHint(mapped) } } : {}),
       },
-      outputSchemaFor(name),
+      activeOutputSchema,
     );
   } finally {
     await progress?.settle();
@@ -4401,12 +5786,14 @@ server.setRequestHandler(GetPromptRequestSchema, async (request) => {
 });
 
 if (!process.env.VITEST && !MOCK) {
-  void checkContractBindings({
-    contractId: REGISTRY_CONTRACT_ID,
-    rpcUrl: SOROBAN_RPC_URL,
-    networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
-    network: STELLAR_NETWORK,
-  })
+  void withUpstreamSlot(() =>
+    checkContractBindings({
+      contractId: REGISTRY_CONTRACT_ID,
+      rpcUrl: SOROBAN_RPC_URL,
+      networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+      network: STELLAR_NETWORK,
+    }),
+  )
     .then((result: { status: string; message: string }) => {
       if (result.status === "mismatch") logger.warn(`MindVault MCP: ${result.message}`);
     })
@@ -4448,7 +5835,21 @@ if (!process.env.VITEST) {
   // failed pre-warm just means the first mindvault_browse pays the normal
   // cold-cache cost, which is the status quo this is improving on, not a
   // regression.
-  prewarmCatalogCache().catch(() => {});
+  if (!localValidationEnabled(process.env)) {
+    prewarmCatalogCache().catch(() => {});
+
+    // Best-effort retention pass (#1044): prune expired state backups, rotated
+    // audit generations, and stale receipt records once per boot, under the
+    // documented MINDVAULT_* retention settings and their safe defaults. Never
+    // throws and never deletes the active state file or the live audit log;
+    // failures are logged and the server starts anyway.
+    const retentionReport = applyRetentionPolicies(process.env);
+    if (retentionReport.errors.length > 0) {
+      logger.warn(
+        `MindVault MCP: retention pass completed with errors: ${retentionReport.errors.join("; ")}`,
+      );
+    }
+  }
 
   await server.connect(transport);
 }

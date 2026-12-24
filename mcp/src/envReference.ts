@@ -21,17 +21,29 @@
  * changes in code changes the generated reference in the same PR.
  */
 
-import { DEFAULT_MAX_AUTO_PAY_USDC } from "./paymentCeiling.js";
+import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
+import { MCP_PROTOCOL_VERSION_ENV } from "./diagnostics.js";
+import { DEFAULT_MAX_AUTO_FEE_STROOPS, DEFAULT_MAX_AUTO_PAY_USDC } from "./paymentCeiling.js";
 import { DEFAULT_PAID_CONFIRMATION_POLICY } from "./paidOperations.js";
+import { DEFAULT_DESTRUCTIVE_CONFIRMATION_POLICY } from "./destructiveOperations.js";
 import { DEFAULT_MAINNET_MUTATION_POLICY } from "./mainnetGuardrails.js";
-import { DEFAULT_RETRY_POLICY } from "./retry.js";
+import { DEFAULT_RETRY_POLICY, DEFAULT_TOOL_RETRY_BUDGET, RETRY_BUDGET_ENV } from "./retry.js";
+import { DEFAULT_UPSTREAM_CONCURRENCY, UPSTREAM_CONCURRENCY_ENV } from "./upstreamConcurrency.js";
 import { DEFAULT_TIMEOUTS, DEFAULT_USER_AGENT } from "./httpTimeout.js";
 import { DEFAULT_PREVIEW_MAX_BYTES, DEFAULT_PREVIEW_FIELD_MAX_CHARS } from "./previewLimits.js";
 import { DEFAULT_TOOL_DURATION_BUDGET_MS } from "./metrics.js";
 import { DEFAULT_COOLDOWN_MS, DEFAULT_MAX_ATTEMPTS } from "./rpcFailover.js";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_FILES } from "./auditLogRotation.js";
 import { DEFAULT_CATALOG_CACHE_CONFIG } from "./catalogCache.js";
+import { CURSOR_TTL_MS } from "./cursorToken.js";
 import { DEFAULT_MAX_RESPONSE_BYTES } from "./responseSize.js";
+import {
+  DEFAULT_STATE_BACKUP_MAX_AGE_DAYS,
+  DEFAULT_STATE_BACKUP_MAX_FILES,
+  DEFAULT_STATE_BACKUP_MAX_BYTES,
+  DEFAULT_AUDIT_LOG_MAX_AGE_DAYS,
+  DEFAULT_RECEIPT_RETENTION_DAYS,
+} from "./retention.js";
 
 /** One environment variable, as an operator reads it in a reference page. */
 export interface EnvVarDoc {
@@ -134,6 +146,46 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
     default: `${DEFAULT_MAX_ATTEMPTS} (unlimited)`,
     source: "mcp/src/rpcFailover.ts",
   },
+  {
+    name: "MINDVAULT_URL_ALLOWLIST",
+    description:
+      "Comma-separated hosts that skip the outbound-URL local/reserved-address guard used by publish and metadata flows (#1078). An entry may be a host, a leading-dot domain, or an IP literal; the http(s) scheme is still enforced. Leave unset in production so loopback, link-local, and private addresses stay rejected.",
+    default: "unset — every private, loopback, and link-local address is rejected",
+    source: "mcp/src/outboundUrl.ts",
+  },
+
+  // ── Proxy ──────────────────────────────────────────────────────────────────
+  {
+    name: "HTTP_PROXY",
+    description:
+      "Standard proxy URL for `http:` requests. Also accepted lowercase (http_proxy). Credentials in the URL are redacted from logs and diagnostics. Unset means direct connection.",
+    default: "unset — direct connection",
+    source: "mcp/src/proxy.ts",
+  },
+  {
+    name: "HTTPS_PROXY",
+    description:
+      "Standard proxy URL for `https:` requests. Also accepted lowercase (https_proxy). Credentials in the URL are redacted from logs and diagnostics. Unset means direct connection.",
+    default: "unset — direct connection",
+    source: "mcp/src/proxy.ts",
+  },
+  {
+    name: "NO_PROXY",
+    description:
+      "Comma-separated hosts that bypass the proxy, matching the conventional semantics: `*` bypasses everything, a leading dot matches a domain suffix, and `host:port` requires the port to match. Also accepted lowercase (no_proxy).",
+    default: "unset — no host bypasses the proxy",
+    source: "mcp/src/proxy.ts",
+  },
+
+  // ── MCP protocol ───────────────────────────────────────────────────────────
+  {
+    name: MCP_PROTOCOL_VERSION_ENV,
+    description:
+      "Optional pin for the MCP protocol version used by the initialize handshake. An unsupported value is a blocking startup error instead of silently negotiating a different version. Unset means negotiate normally (#1202).",
+    default: "unset — negotiate from the client's initialize request",
+    values: [...SUPPORTED_PROTOCOL_VERSIONS],
+    source: "mcp/src/diagnostics.ts",
+  },
 
   // ── Guardrails & policies ──────────────────────────────────────────────────
   {
@@ -153,12 +205,28 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
     source: "mcp/src/readOnlyMode.ts",
   },
   {
+    name: "MINDVAULT_TOOL_ALLOWLIST",
+    description:
+      "Restrict the advertised and dispatchable tool surface to an explicit comma-separated list of tool names. Unset or blank keeps the full surface; unknown names are refused and no tool argument can widen the list. Intersects with MINDVAULT_READ_ONLY.",
+    default: "unset (full surface)",
+    values: ["unset — every servable tool", "comma-separated mindvault_* tool names"],
+    source: "mcp/src/toolAllowlist.ts",
+  },
+  {
     name: "MINDVAULT_CONFIRM_PAID_OPERATIONS",
     description:
       "Require an explicit confirmPaid: true before tools spend from the agent wallet, independently of network. An unrecognized value is an error, not a fallback to off.",
     default: DEFAULT_PAID_CONFIRMATION_POLICY,
     values: ["off", "usdc", "all"],
     source: "mcp/src/paidOperations.ts",
+  },
+  {
+    name: "MINDVAULT_CONFIRM_DESTRUCTIVE_OPERATIONS",
+    description:
+      "Require an explicit confirmDestructive: true before tools replace local wallet/profile/state data or submit permanent on-chain changes. An unrecognized value is an error, not a fallback to off.",
+    default: DEFAULT_DESTRUCTIVE_CONFIRMATION_POLICY,
+    values: ["off", "local", "chain", "all"],
+    source: "mcp/src/destructiveOperations.ts",
   },
   {
     name: "MINDVAULT_MAX_AUTO_PAY_USDC",
@@ -169,6 +237,12 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
   },
 
   // ── Catalog & cache ────────────────────────────────────────────────────────
+  {
+    name: "MINDVAULT_CURSOR_SIGNING_KEY",
+    description: `HMAC key for paginated tool cursors, at least 32 characters. Cursors are signed and expire after ${CURSOR_TTL_MS / 60_000} minutes. Without this setting a fresh key is generated per server process, so cursors do not survive a restart; set the same value for every process that must share cursors.`,
+    default: "random key per server process",
+    source: "mcp/src/cursorToken.ts",
+  },
   {
     name: "MINDVAULT_CATALOG_CACHE_TTL_MS",
     description:
@@ -245,11 +319,70 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
     source: "mcp/src/toolTimeoutOverrides.ts",
   },
   {
+    name: "MINDVAULT_TRANSPORT_TIMEOUT_MAX_MS",
+    description:
+      "Maximum allowed value for any per-tool timeout override. Overrides exceeding this effective request deadline fail at startup. 0 disables the cap.",
+    default: "300000",
+    source: "mcp/src/toolTimeoutOverrides.ts",
+  },
+  {
     name: "MINDVAULT_TOOL_DURATION_BUDGET_MS",
     description:
       "Duration budget a tool call should finish within; exceeded calls are counted by the metrics recorder.",
     default: `${DEFAULT_TOOL_DURATION_BUDGET_MS} (ms)`,
     source: "mcp/src/metrics.ts",
+  },
+  {
+    name: "PLATFORM_WALLET_ADDRESS",
+    description: "Optional platform Stellar address included in the wallet balance report.",
+    default: "unset",
+    source: "mcp/src/config.ts",
+  },
+  {
+    name: "MCP_LOG_LEVEL",
+    description: "Minimum severity for MCP diagnostic logs.",
+    default: "info",
+    values: ["debug", "info", "warn", "error"],
+    source: "mcp/src/logger.ts",
+  },
+  {
+    name: "MINDVAULT_MAX_AUTO_FEE_STROOPS",
+    description: "Maximum fee in stroops that an automatic registry submission may pay.",
+    default: DEFAULT_MAX_AUTO_FEE_STROOPS,
+    source: "mcp/src/paymentCeiling.ts",
+  },
+  {
+    name: "MINDVAULT_PURCHASES_EPOCH",
+    description: "Optional receipt history epoch. When set, history is scoped to that epoch.",
+    default: "unset",
+    source: "mcp/src/purchaseHistory.ts",
+  },
+  {
+    name: "MINDVAULT_REGISTRY_SCHEMA_VERSION",
+    description:
+      "Explicit override for the detected registry resource schema version. Leave unset to detect it normally.",
+    default: "unset",
+    source: "mcp/src/registrySchema.ts",
+  },
+  {
+    name: "MINDVAULT_RESOURCE_HISTORY_FILE",
+    description: "Path to the local resource history JSONL file.",
+    default: "~/.mindvault/resource-history.jsonl",
+    source: "mcp/src/resourceHistory.ts",
+  },
+  {
+    name: UPSTREAM_CONCURRENCY_ENV,
+    description:
+      "Process-wide maximum number of simultaneous upstream HTTP requests. Set a positive integer.",
+    default: `${DEFAULT_UPSTREAM_CONCURRENCY}`,
+    source: "mcp/src/upstreamConcurrency.ts",
+  },
+  {
+    name: RETRY_BUDGET_ENV,
+    description:
+      "Maximum extra attempts across all retryable requests in one tool call. Set 0 to disable tool retries.",
+    default: `${DEFAULT_TOOL_RETRY_BUDGET}`,
+    source: "mcp/src/retry.ts",
   },
   {
     name: "MINDVAULT_RETRY_ATTEMPTS",
@@ -315,6 +448,38 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
     source: "mcp/src/auditLogRotation.ts",
   },
   {
+    name: "MINDVAULT_STATE_BACKUP_MAX_AGE_DAYS",
+    description: "Age limit for ~/.mindvault/backups/state-*.backup files.",
+    default: `${DEFAULT_STATE_BACKUP_MAX_AGE_DAYS} (days)`,
+    source: "mcp/src/retention.ts",
+  },
+  {
+    name: "MINDVAULT_STATE_BACKUP_MAX_FILES",
+    description: "Count limit for state backups; oldest backups beyond N are deleted.",
+    default: `${DEFAULT_STATE_BACKUP_MAX_FILES} (files)`,
+    source: "mcp/src/retention.ts",
+  },
+  {
+    name: "MINDVAULT_STATE_BACKUP_MAX_BYTES",
+    description: "Total-size cap for the state backups directory; oldest deleted until under cap.",
+    default: `${DEFAULT_STATE_BACKUP_MAX_BYTES} (bytes)`,
+    source: "mcp/src/retention.ts",
+  },
+  {
+    name: "MINDVAULT_AUDIT_LOG_MAX_AGE_DAYS",
+    description:
+      "Age limit for rotated audit generations (audit.jsonl.1, .2, …); never the live/active audit file.",
+    default: `${DEFAULT_AUDIT_LOG_MAX_AGE_DAYS} (days)`,
+    source: "mcp/src/retention.ts",
+  },
+  {
+    name: "MINDVAULT_RECEIPT_RETENTION_DAYS",
+    description:
+      "Age limit for receipt records in the purchases store; records older than the limit are pruned.",
+    default: `${DEFAULT_RECEIPT_RETENTION_DAYS} (days)`,
+    source: "mcp/src/retention.ts",
+  },
+  {
     name: "MINDVAULT_USER_AGENT",
     description: "User-Agent header sent on outbound API calls.",
     default: DEFAULT_USER_AGENT,
@@ -334,6 +499,14 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
     default: "unset (live mode)",
     values: ["1", "true", "yes", "on"],
     source: "mcp/src/mock.ts",
+  },
+  {
+    name: "MINDVAULT_LOCAL_VALIDATION",
+    description:
+      "Enable the local validation report output mode for MCP tool calls. Development and tests only.",
+    default: "unset (local validation off)",
+    values: ["1", "true", "yes", "on"],
+    source: "mcp/src/localValidation.ts",
   },
 ];
 

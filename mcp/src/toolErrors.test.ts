@@ -68,14 +68,11 @@ import {
 
 function mockResponse(data: unknown, ok = true, status = 200): Response {
   const body = typeof data === "string" ? data : JSON.stringify(data);
-  return {
-    ok,
+  return new Response(body, {
     status,
     statusText: ok ? "OK" : "Error",
-    text: () => Promise.resolve(body),
-    json: () => Promise.resolve(data),
-    headers: new Headers({ "content-type": "application/json" }),
-  } as Response;
+    headers: { "content-type": "application/json" },
+  });
 }
 
 const testWallet = {
@@ -173,7 +170,12 @@ describe("402 payment failure", () => {
           mockResponse({
             balances: [
               { asset_type: "native", balance: "10.0" },
-              { asset_type: "credit_alphanum4", asset_code: "USDC", balance: "999.00" },
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+                balance: "999.00",
+              },
             ],
           }),
         );

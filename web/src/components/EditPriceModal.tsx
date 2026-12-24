@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useEditPrice } from "../hooks/useEditPrice.js";
+import { useFocusTrap } from "../hooks/useFocusTrap.js";
 
 interface Props {
   resourceId: string;
@@ -21,6 +22,8 @@ const STATUS_LABELS: Record<string, string> = {
 export function EditPriceModal({ resourceId, currentPrice, apiKey, onClose, onConfirmed }: Props) {
   const [price, setPrice] = useState(currentPrice);
   const { status, newPrice, error, networkWarning, editPrice } = useEditPrice(resourceId, apiKey);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef);
 
   const busy = ["preparing", "signing", "submitting"].includes(status);
 
@@ -34,9 +37,18 @@ export function EditPriceModal({ resourceId, currentPrice, apiKey, onClose, onCo
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 dark:bg-black/70">
-      <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-gray-800 p-6 shadow-xl">
-        <h2 className="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">Edit Price</h2>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="edit-price-title"
+        tabIndex={-1}
+        className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl outline-none"
+      >
+        <h2 id="edit-price-title" className="mb-4 text-lg font-semibold text-gray-900">
+          Edit Price
+        </h2>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

@@ -27,7 +27,15 @@ import {
 } from "fs";
 import { homedir } from "os";
 import { dirname, join } from "path";
-import { STATE_VERSION, type ProfileState, type WalletProfile } from "./profiles.js";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { inferNetworkFromX402 } from "@mindvault/registry-client";
+import {
+  isProfileNetwork,
+  profileNetworkName,
+  STATE_VERSION,
+  type ProfileState,
+  type WalletProfile,
+} from "./profiles.js";
 
 const STATE_DIR = join(homedir(), ".mindvault");
 const STATE_FILE = join(STATE_DIR, "state.json");
@@ -202,9 +210,195 @@ export function exportStateFile(
 }
 
 /**
+ * Validation result for a backup's profile structure.
+ * Errors are field-level: each entry names the offending profile key.
+ */
+export interface BackupValidationResult {
+  valid: boolean;
+  errors: BackupValidationError[];
+}
+
+export interface BackupValidationError {
+  /** Dot-path to the field that caused the error (e.g. "profiles.Default"). */
+  field: string;
+  message: string;
+}
+
+/**
+ * Validate the profile map inside a decrypted backup payload before any state
+ * is written.
+ *
+ * Checks performed:
+ * 1. The profiles value must be an object (or absent — an empty object is fine).
+ * 2. Every key must satisfy the profile-name pattern; invalid names are
+ *    enumerated so the agent knows exactly what to fix.
+ * 3. No two profile names may be case-insensitively equivalent (e.g. "default"
+ *    and "Default") — such a backup cannot be imported without silent data loss
+ *    because one entry would overwrite the other.
+ */
+export function validateBackupProfiles(raw: unknown): BackupValidationResult {
+  const errors: BackupValidationError[] = [];
+
+  if (!raw || typeof raw !== "object") {
+    // A non-object is coerced to an empty state by normalizePersisted, so it
+    // is valid in the sense that no profiles are present.
+    return { valid: true, errors: [] };
+  }
+
+  const obj = raw as Record<string, unknown>;
+  const rawProfiles = obj.profiles;
+
+  if (
+    rawProfiles !== undefined &&
+    (typeof rawProfiles !== "object" || Array.isArray(rawProfiles))
+  ) {
+    errors.push({
+      field: "profiles",
+      message: "profiles must be a plain object mapping profile names to profile objects.",
+    });
+    return { valid: false, errors };
+  }
+
+  const profileMap = (rawProfiles ?? {}) as Record<string, unknown>;
+  const PROFILE_NAME_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+
+  // Collect all keys for duplicate detection before validating each one so the
+  // error list is complete rather than stopping at the first bad name.
+  const seen = new Map<string, string>(); // lowercase → original key
+
+  for (const name of Object.keys(profileMap)) {
+    // 1. Validate name format.
+    if (!PROFILE_NAME_PATTERN.test(name)) {
+      errors.push({
+        field: `profiles.${name}`,
+        message: `"${name}" is not a valid profile name. Profile names must be 1–64 characters (letters, digits, dot, dash, or underscore).`,
+      });
+      continue;
+    }
+
+    // 2. Case-insensitive collision check.
+    const lower = name.toLowerCase();
+    if (seen.has(lower)) {
+      const first = seen.get(lower)!;
+      errors.push({
+        field: `profiles.${name}`,
+        message: `Profile name "${name}" conflicts with existing profile "${first}" (case-insensitive duplicate). Remove one before importing.`,
+      });
+    } else {
+      seen.set(lower, name);
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+/** Profile networks a backup may bind a profile to. */
+const PROFILE_NETWORKS = new Set(["testnet", "mainnet"]);
+
+/**
+ * Resolve a server network given as a deployment name (`testnet`/`mainnet`) or
+ * an x402 id (`stellar:testnet`, `stellar:pubnet`) to the deployment name that
+ * profiles store. Returns undefined for anything else.
+ */
+export function resolveProfileNetwork(
+  network: string | undefined,
+): "testnet" | "mainnet" | undefined {
+  if (!network) return undefined;
+  const trimmed = network.trim();
+  if (trimmed === "testnet" || trimmed === "mainnet") return trimmed;
+  return inferNetworkFromX402(trimmed);
+}
+
+/**
+ * Validate every network identity in a decrypted backup before it is merged
+ * into local state (#1208): each profile's network binding and each wallet's
+ * keypair. Errors are field-level and never echo key material.
+ *
+ * Checks, per profile:
+ * 1. `network`, when present, is `testnet` or `mainnet`. Anything else used to
+ *    be dropped silently, leaving the wallet unbound.
+ * 2. `network` matches the server's network, when one is expected. The server
+ *    reports its network as an x402 id; profiles store the deployment name, so
+ *    both are normalized before comparing.
+ * 3. A wallet's `publicKey` is a valid Stellar account id and its `secretKey`
+ *    a valid secret seed. Malformed wallets used to be dropped silently, which
+ *    lost the credential.
+ * 4. The secret key derives the stored public key. A mismatched pair would
+ *    sign as a different account than the profile reports.
+ */
+export function validateBackupNetworkIdentities(
+  raw: unknown,
+  options: RestoreStateOptions = {},
+): BackupValidationError[] {
+  const errors: BackupValidationError[] = [];
+  if (!raw || typeof raw !== "object") return errors;
+  const rawProfiles = (raw as { profiles?: unknown }).profiles;
+  if (!rawProfiles || typeof rawProfiles !== "object" || Array.isArray(rawProfiles)) return errors;
+
+  const expected = resolveProfileNetwork(options.expectedNetwork);
+  for (const [name, value] of Object.entries(rawProfiles as Record<string, unknown>).sort(
+    ([a], [b]) => a.localeCompare(b),
+  )) {
+    if (!value || typeof value !== "object") continue;
+    const profile = value as { network?: unknown; wallet?: unknown };
+    const field = `profiles.${name}`;
+
+    if (profile.network !== undefined && profile.network !== null) {
+      if (typeof profile.network !== "string" || !PROFILE_NETWORKS.has(profile.network)) {
+        errors.push({
+          field: `${field}.network`,
+          message: `Unknown network binding. Expected "testnet" or "mainnet".`,
+        });
+      } else if (expected && profile.network !== expected) {
+        errors.push({
+          field: `${field}.network`,
+          message: `Backup belongs to network "${profile.network}" but this server runs "${expected}". Restore it on a ${profile.network} server, or switch with mindvault_switch_network_profile first.`,
+        });
+      }
+    }
+
+    const wallet = profile.wallet;
+    if (wallet === undefined || wallet === null) continue;
+    if (typeof wallet !== "object") {
+      errors.push({
+        field: `${field}.wallet`,
+        message: "Wallet must be an object with publicKey and secretKey.",
+      });
+      continue;
+    }
+    const { publicKey, secretKey } = wallet as { publicKey?: unknown; secretKey?: unknown };
+    const publicOk = typeof publicKey === "string" && StrKey.isValidEd25519PublicKey(publicKey);
+    const secretOk = typeof secretKey === "string" && StrKey.isValidEd25519SecretSeed(secretKey);
+    if (!publicOk) {
+      errors.push({
+        field: `${field}.wallet.publicKey`,
+        message: "Not a valid Stellar account id (G...).",
+      });
+    }
+    if (!secretOk) {
+      errors.push({
+        field: `${field}.wallet.secretKey`,
+        message: "Not a valid Stellar secret seed (S...).",
+      });
+    }
+    if (publicOk && secretOk && Keypair.fromSecret(secretKey as string).publicKey() !== publicKey) {
+      errors.push({
+        field: `${field}.wallet`,
+        message:
+          "The secret key does not belong to the stored public key; this wallet would sign as a different account.",
+      });
+    }
+  }
+  return errors;
+}
+
+/**
  * Restore state from an encrypted backup string.
  *
  * Validates the passphrase and integrity (GCM auth tag) before writing anything.
+ * After decryption, the backup's profile structure is validated for duplicate or
+ * conflicting profile identifiers before any state is touched — malformed backups
+ * fail with field-level errors and leave the current state unchanged.
  * On success the in-memory state is replaced and re-persisted (mode 0600).
  * On any failure no state is modified and a deterministic error is thrown.
  */
@@ -252,19 +446,47 @@ export function restoreState(
       "Backup integrity check failed (wrong passphrase or tampered data).",
     );
   }
-  let state: ProfileState;
+  let parsed: unknown;
   try {
-    state = normalizePersisted(JSON.parse(plaintext));
+    parsed = JSON.parse(plaintext);
   } catch {
     throw new StateBackupError("Backup contents are not valid state.");
   }
-  if (options.expectedNetwork) {
+
+  // Validate profile structure before normalizing or writing.
+  const validation = validateBackupProfiles(parsed);
+  if (!validation.valid) {
+    const fieldList = validation.errors.map((e) => `  • ${e.field}: ${e.message}`).join("\n");
+    throw new StateBackupError(
+      `Backup contains invalid profile identifiers and cannot be imported:\n${fieldList}`,
+    );
+  }
+
+  // Validate network bindings and wallet identities before anything is merged (#1208).
+  const identityErrors = validateBackupNetworkIdentities(parsed, options);
+  if (identityErrors.length > 0) {
+    const fieldList = identityErrors.map((e) => `  • ${e.field}: ${e.message}`).join("\n");
+    throw new StateBackupError(
+      `Backup network identities failed validation; nothing was restored:\n${fieldList}`,
+    );
+  }
+
+  let state: ProfileState;
+  try {
+    state = normalizePersisted(parsed);
+  } catch {
+    throw new StateBackupError("Backup contents are not valid state.");
+  }
+  const expectedNetwork = resolveProfileNetwork(options.expectedNetwork);
+  if (expectedNetwork) {
     const mismatched = Object.entries(state.profiles).find(
-      ([, profile]) => profile.network && profile.network !== options.expectedNetwork,
+      ([, profile]) =>
+        profile.network &&
+        profileNetworkName(profile.network) !== profileNetworkName(expectedNetwork),
     );
     if (mismatched) {
       throw new StateBackupError(
-        `Backup belongs to network "${mismatched[1].network}" but the active profile uses "${options.expectedNetwork}".`,
+        `Backup belongs to network "${mismatched[1].network}" but the active profile uses "${expectedNetwork}".`,
       );
     }
   }
@@ -315,7 +537,7 @@ function normalizePersisted(raw: unknown): ProfileState {
       }
     }
     if (typeof v.apiKey === "string" && v.apiKey.length > 0) profile.apiKey = v.apiKey;
-    if (v.network === "testnet" || v.network === "mainnet") profile.network = v.network;
+    if (isProfileNetwork(v.network)) profile.network = v.network;
     if (v.preferences && typeof v.preferences === "object" && !Array.isArray(v.preferences)) {
       profile.preferences = {};
       for (const [key, item] of Object.entries(v.preferences as Record<string, unknown>)) {

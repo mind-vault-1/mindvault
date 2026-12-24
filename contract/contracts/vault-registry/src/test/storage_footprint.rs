@@ -60,6 +60,29 @@ fn measure_entry(
     })
 }
 
+/// Same as [`measure_entry`] but for `DataKeyExt` storage keys.
+fn measure_entry_ext(
+    env: &Env,
+    contract: &Address,
+    label: &'static str,
+    key: DataKeyExt,
+    kind: StorageKind,
+    budget: usize,
+) -> Option<FootprintRow> {
+    let key_bytes = xdr_len(env, key.clone());
+    let stored: Option<soroban_sdk::Val> = env.as_contract(contract, || match kind {
+        StorageKind::Persistent => env.storage().persistent().get(&key),
+        StorageKind::Instance => env.storage().instance().get(&key),
+    });
+    stored.map(|value| FootprintRow {
+        label,
+        kind,
+        key_bytes,
+        value_bytes: xdr_len(env, value),
+        budget,
+    })
+}
+
 fn register_max_size_resource(
     env: &Env,
     creator: &Address,
@@ -126,8 +149,8 @@ fn storage_footprint_report() {
         &String::from_str(&env, &"t".repeat(MAX_TERMS_HASH_LEN as usize)),
     );
     client.set_fee_config(&FeeConfig {
-        platform_fee_bps: 100,
-        royalty_bps: 250,
+        platform_fee_bps: 60,
+        royalty_bps: 30,
         fee_recipient: Some(admin.clone()),
     });
     client.set_fee_destination(&FeeDestinationConfig {
@@ -268,12 +291,6 @@ fn storage_footprint_report() {
             200,
         ),
         (
-            "FlagModerator",
-            DataKey::FlagModerator(max_id.clone()),
-            StorageKind::Persistent,
-            160,
-        ),
-        (
             "AttestationHash",
             DataKey::AttestationHash(typical_id.clone()),
             StorageKind::Persistent,
@@ -314,10 +331,27 @@ fn storage_footprint_report() {
         ),
     ];
 
+    // DataKeyExt entries measured separately (different enum type).
+    let specs_ext: std::vec::Vec<(&'static str, DataKeyExt, StorageKind, usize)> = std::vec![
+        (
+            "FlagModerator",
+            DataKeyExt::FlagModerator(max_id.clone()),
+            StorageKind::Persistent,
+            160,
+        ),
+    ];
+
     let mut rows: std::vec::Vec<FootprintRow> = std::vec::Vec::new();
     let mut missing: std::vec::Vec<&'static str> = std::vec::Vec::new();
     for (label, key, kind, budget) in specs {
         match measure_entry(&env, &contract, label, key, kind, budget) {
+            Some(row) => rows.push(row),
+            None if label == "Paused flag" => {}
+            None => missing.push(label),
+        }
+    }
+    for (label, key, kind, budget) in specs_ext {
+        match measure_entry_ext(&env, &contract, label, key, kind, budget) {
             Some(row) => rows.push(row),
             None if label == "Paused flag" => {}
             None => missing.push(label),
@@ -385,12 +419,12 @@ fn storage_footprint_report() {
 
     assert!(
         per_resource <= 1_900,
-        "a max-size registration now writes {per_resource} XDR bytes across its \
-         four entry classes, over the 1900-byte budget"
+        "operation `register_with_hash` exceeds its 1900-byte budget: {per_resource} \
+         XDR bytes across key types Resource, Index, TagIndex, and TagCount"
     );
     assert!(
         per_payment <= 850,
-        "a payment now writes {per_payment} XDR bytes across its two entry \
-         classes, over the 850-byte budget"
+        "operation `record_payment` exceeds its 850-byte budget: {per_payment} \
+         XDR bytes across key types PaymentReceipt and PaymentIndex"
     );
 }

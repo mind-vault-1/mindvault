@@ -4,9 +4,9 @@ MindVault is a payment-protected vault for digital resources built on Stellar. C
 
 ## The Problem
 
-Creators produce valuable digital work every day — datasets, research, code, prompts, trained models. But there is no simple way to protect and monetize this work for both human and machine consumers.
+Creators produce valuable digital work every day, from datasets and research to code, prompts, and trained models. Yet there’s no simple way to protect and monetize their work for both human and machine consumers.
 
-Traditional paywalls require accounts, logins, and subscriptions. That works fine for humans. It does not work for AI agents. An agent cannot sign up for an account, manage a subscription, or navigate an auth flow. But it can make an HTTP request, and it can sign a payment on a blockchain. That should be enough.
+Traditional paywalls rely on accounts, logins, and subscriptions. While this works well for humans, it doesn’t work for AI agents. An agent can’t easily create an account, manage subscriptions, or go through authentication flows. But it can send HTTP requests and sign blockchain payments. That should be all it needs.
 
 ## What MindVault Does
 
@@ -57,39 +57,22 @@ All three interact with the same URLs, the same 402 responses, and the same x402
 
 MindVault includes an MCP server that lets any AI system (Claude Code, Codex, or any MCP-enabled client) interact with the vault through natural conversation.
 
-Available tools:
+The MCP server registers 85 tools (wallet, catalog, publish/buy, on-chain registry, diagnostics, and operator utilities). For the full, generated tool list with descriptions and structured-output notes, see **[docs/mcp-tool-reference.md](docs/mcp-tool-reference.md)** (summary: **[mcp/GENERATED_MCP_TOOL_SUMMARY.md](mcp/GENERATED_MCP_TOOL_SUMMARY.md)**).
 
-| Tool                           | Description                                                                | Example                                                         |
-| ------------------------------ | -------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `mindvault_setup_wallet`       | Create a Stellar wallet using the sponsored account protocol               | `"Create a wallet for me"`                                      |
-| `mindvault_wallet_info`        | Check wallet address and USDC balance                                      | `"What's my wallet balance?"`                                   |
-| `mindvault_wallet_balances`    | List balances for every configured agent wallet plus the platform wallet   | `"Show all wallet balances"`                                    |
-| `mindvault_browse`             | List catalog resources (same filters and sort options as search)           | `"List the cheapest resources first"`                           |
-| `mindvault_search`             | Search catalog by keyword, price, type, status, owner, tags, listed        | `"Find verified links under 1 USDC"`                            |
-| `mindvault_preview`            | Get details and price for a resource                                       | `"Preview resource swcn98besxpp6t1u8e77fqz3"`                   |
-| `mindvault_register`           | Register as a publisher using the agent's wallet                           | `"Register me as Alice, alice@example.com"`                     |
-| `mindvault_publish`            | Publish a resource and pay for verification via x402                       | `"Publish 'My Dataset' for 5 USDC at https://example.com/data"` |
-| `mindvault_publish_status`     | Poll verification and on-chain sync status after publish                   | `"Check publish status for swcn98besxpp6t1u8e77fqz3"`           |
-| `mindvault_buy`                | Pay USDC and access a resource via x402 (optional wait for settlement)     | `"Buy resource swcn98besxpp6t1u8e77fqz3"`                       |
-| `mindvault_buy_lease`          | Buy an hour, day, or week access lease, paid to the creator in USDC        | `"Lease swcn98besxpp6t1u8e77fqz3 for a day"`                    |
-| `mindvault_lease_status`       | Read the on-chain lease for a resource and holder and whether it is active | `"Is my lease on swcn98besxpp6t1u8e77fqz3 still active?"`       |
-| `mindvault_purchase_history`   | List locally persisted purchase receipts (filter by resource/network)      | `"Show my purchase history for stellar:testnet"`                |
-| `mindvault_export_receipts`    | Export purchase receipts as a schema-versioned JSON or CSV document        | `"Export August's receipts as CSV"`                             |
-| `mindvault_metrics`            | Read opt-in tool metrics, optionally reset, exported as JSON or OTLP       | `"Show metrics"`                                                |
-| `mindvault_server_endpoints`   | Introspect this deployment's HTTP API from its published OpenAPI spec      | `"What endpoints does the server expose?"`                      |
-| `mindvault_register_onchain`   | Retry on-chain registration for a published, verified resource             | `"Register resource swcn98besxpp6t1u8e77fqz3 on-chain"`         |
-| `mindvault_update_metadata`    | Update on-chain metadata pointer for a resource                            | `"Update metadata for swcn98besxpp6t1u8e77fqz3 to ipfs://..."`  |
-| `mindvault_set_price`          | Update on-chain USDC price for a resource                                  | `"Set price for swcn98besxpp6t1u8e77fqz3 to 10 USDC"`           |
-| `mindvault_transfer_ownership` | Transfer ownership of a registered resource to a new owner address         | `"Transfer swcn98besxpp6t1u8e77fqz3 to GA6H..."`                |
-| `mindvault_set_listed`         | Manage catalog availability by listing/delisting a resource on-chain       | `"Delist resource swcn98besxpp6t1u8e77fqz3"`                    |
-| `mindvault_agent_status`       | Check the verification agent's earnings and activity                       | `"What's the agent's status?"`                                  |
-| `mindvault_registry_info`      | Return the on-chain vault-registry contract details                        | `"Show me registry info"`                                       |
-| `mindvault_registry_lookup`    | Look up a resource directly from the on-chain vault registry by ID         | `"Look up resource swcn98besxpp6t1u8e77fqz3 on-chain"`          |
-| `mindvault_registry_list`      | Page through resources registered on-chain (Soroban `list`)                | `"List on-chain registry resources start 0 limit 20"`           |
-| `mindvault_tx_status`          | Look up a Stellar transaction status by hash                               | `"Check tx a1b2c3d4..."`                                        |
-| `mindvault_reset`              | Clear the persisted wallet and publisher API key; needs confirm: true      | `"Reset my agent credentials"`                                  |
-| `mindvault_verify_install`     | Verify the MCP server install and configuration (local checks, no network) | `"Verify my install"`                                           |
-| `mindvault_debug_bundle`       | Export a sanitized debug bundle for bug reports (secrets removed, offline) | `"Export a debug bundle for this ticket"`                       |
+Common tools:
+
+| Tool                           | Description                                                            | Example                                                         |
+| ------------------------------ | ---------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `mindvault_setup_wallet`       | Create a Stellar wallet using the sponsored account protocol           | `"Create a wallet for me"`                                      |
+| `mindvault_wallet_info`        | Check wallet address and USDC balance                                  | `"What's my wallet balance?"`                                   |
+| `mindvault_browse` / `search`  | Discover catalog resources (keyword/price/type/status/owner/tags)      | `"Find verified links under 1 USDC"`                            |
+| `mindvault_preview`            | Get details and price for a resource before buying                     | `"Preview resource swcn98besxpp6t1u8e77fqz3"`                   |
+| `mindvault_register`           | Register as a publisher using the agent's wallet                       | `"Register me as Alice, alice@example.com"`                     |
+| `mindvault_publish`            | Publish a resource and pay for verification via x402                   | `"Publish 'My Dataset' for 5 USDC at https://example.com/data"` |
+| `mindvault_buy`                | Pay USDC and access a resource via x402                                | `"Buy resource swcn98besxpp6t1u8e77fqz3"`                       |
+| `mindvault_register_onchain`   | Retry on-chain registration for a published, verified resource         | `"Register resource swcn98besxpp6t1u8e77fqz3 on-chain"`         |
+| `mindvault_agent_status`       | Check the verification agent's earnings and activity                   | `"What's the agent's status?"`                                  |
+| `mindvault_verify_install`     | Verify the MCP server install and configuration (local checks only)   | `"Verify my install"`                                           |
 
 ### Install
 
@@ -105,6 +88,8 @@ codex mcp add mindvault -- node /path/to/mindvault/mcp/dist/index.js
 
 Copy-ready configs for Claude Code, Claude Desktop, Codex, Cursor, VS Code, and Windsurf — plus the state file path, network profiles, and security notes — are in **[docs/mcp-client-configs.md](docs/mcp-client-configs.md)**.
 
+Which MCP features each client needs, and what still works when a client lacks one, is in **[docs/mcp-client-compatibility.md](docs/mcp-client-compatibility.md)**.
+
 All env vars are optional — the defaults point to the hosted testnet backend:
 
 | Variable                     | Default                                                | Description                                                           |
@@ -118,6 +103,8 @@ All env vars are optional — the defaults point to the hosted testnet backend:
 | `MCP_LOG_LEVEL`              | `info`                                                 | Logging priority level threshold: `debug`, `info`, `warn`, or `error` |
 
 Every tool validates its arguments against an explicit schema before doing any work: unknown or malformed arguments are rejected with a deterministic error instead of reaching the API as a failed request. See **[docs/mcp-tool-arguments.md](docs/mcp-tool-arguments.md)** for the per-tool contract and error shape.
+
+Adding a tool? **[docs/mcp-adding-a-tool.md](docs/mcp-adding-a-tool.md)** lists every file a new tool must be declared in, the tests that guard each one, and the commands to validate it before opening a PR.
 
 An agent can set up a wallet, register as a publisher, publish a resource (paying for verification), and then another agent can discover and buy that resource. The full agent-to-agent economy runs through x402.
 
@@ -133,7 +120,7 @@ For fast Vitest coverage of the MCP request surface itself (`listTools` / `callT
 
 Tool failures from the API, x402, Horizon, and the vault-registry are normalized into a single structured form — a summary, a machine-readable `Source · Category · HTTP` line, and one actionable next step. See **[docs/mcp-error-reference.md](docs/mcp-error-reference.md)**.
 
-Tools with structured results (catalog, wallet, preview, buy, registry, receipts, …) return a stable JSON object as MCP `structuredContent` next to the existing text block. See **[docs/mcp-structured-output.md](docs/mcp-structured-output.md)**. Receipts from `mindvault_buy` can be exported as a schema-versioned JSON or CSV document with an explicit currency and total. See **[docs/mcp-receipt-export.md](docs/mcp-receipt-export.md)**.
+Tools with structured results (catalog, wallet, preview, buy, registry, receipts, …) return a stable JSON object as MCP `structuredContent` next to the existing text block. See **[docs/mcp-structured-output.md](docs/mcp-structured-output.md)**. Receipts from `mindvault_buy` can be exported as a schema-versioned JSON or CSV document with an explicit currency and total. See **[docs/mcp-receipt-export.md](docs/mcp-receipt-export.md)**. For what a receipt does and does not prove, how confirmation changes status, and recovery after an ambiguous or delayed payment, see **[docs/mcp-receipt-consistency.md](docs/mcp-receipt-consistency.md)**.
 
 Long-running tools stream MCP `notifications/progress` updates when the client supplies a progress token — `mindvault_publish_status` with `wait: true` reports every poll while verification settles, so an agent sees movement instead of a hung call. See **[docs/mcp-progress-notifications.md](docs/mcp-progress-notifications.md)**.
 
@@ -171,6 +158,7 @@ Set `VITE_API_URL=http://localhost:4021` when running the web app separately (e.
 | `make dev-web`    | Frontend only on `:5173`                                            |
 | `make seed`       | Seed the catalog with sample resources for local dev                |
 | `make test`       | Run unit tests                                                      |
+| `make bindings`   | Regenerate TypeScript bindings from the deployed testnet contract   |
 
 ### Local services
 
@@ -183,21 +171,30 @@ MindVault does not require Docker Compose. External services used locally:
 
 Wallet helpers live in `server/scripts/generate-wallet.ts` (run via `make wallets` or `pnpm generate-wallet`) and `server/scripts/setup-usdc.ts` (run via `make setup-usdc`).
 
+## Documentation
+
+- **[docs/README.md](docs/README.md)** — index of contract, server, MCP, web, and operations documentation.
+
 ## Architecture
 
 - **[docs/architecture.md](docs/architecture.md)** — how x402 + USDC handles payment and how the vault-registry contract is the on-chain source of truth for ownership, price, and content integrity. Includes a full system diagram.
 - **[docs/faq.md](docs/faq.md)** — common creator and AI-agent questions about fees, payouts, wallets, verification, and buying resources.
 - **[docs/x402-browser-payment-walkthrough.md](docs/x402-browser-payment-walkthrough.md)** — browser buyer path from catalog through wallet signing, settlement, and resource delivery.
+- **[docs/stellar-transaction-troubleshooting.md](docs/stellar-transaction-troubleshooting.md)** — decision tree for Stellar transaction failures and uncertain ledger outcomes.
 - **[docs/x402-payment-troubleshooting.md](docs/x402-payment-troubleshooting.md)** — common x402 payment/sign failures and how to fix them (browser vs MCP, Explorer inspection).
 - **[docs/request-signature.md](docs/request-signature.md)** — optional HMAC-SHA256 request signatures for publisher mutations (off by default).
 
 ## Operations
 
+- **Local testnet reset**: see [docs/local-testnet-reset.md](docs/local-testnet-reset.md) — partial (DB + storage) and full (new wallets) reset flows, MCP state file cleanup, and reseed; run `make reset` for a quick command reference.
 - **Reconciliation**: see [docs/reconciliation.md](docs/reconciliation.md) — detects and reports drift between the DB and the on-chain [vault registry](docs/GLOSSARY.md#vault-registry); run with `pnpm reconcile` from `server/`.
+- **Registry/API incidents**: see [docs/registry-api-divergence-runbook.md](docs/registry-api-divergence-runbook.md) — scope divergence, verify the deployment, collect evidence, and recover database/registry state safely.
 - **Deployment runbook**: see [docs/deployment-runbook.md](docs/deployment-runbook.md) — step-by-step guide to deploy the full stack (contract + server + frontend + MCP) to a new Stellar network.
 - **Contract upgrade checklist**: see [docs/contract-upgrade-checklist.md](docs/contract-upgrade-checklist.md) — preflight checks before deploying a new vault-registry WASM (build, optimize, test, network, contract ID, binding regeneration).
+- **Contract roles and authorization**: see [docs/contract-roles-authorization.md](docs/contract-roles-authorization.md) — role capabilities, per-method authorization groups, multisigner calls, and governance implications.
+- **Moderation workflow**: see [docs/moderation.md](docs/moderation.md) — moderator and admin roles, flagging, disputes, emergency delist, and tombstones, with a state diagram.
+- **Fee operations**: see [docs/fee-operations.md](docs/fee-operations.md) — admin how-to for setting fee rates and recipients, routing the platform fee, and claiming accrued fees.
 - **Contract storage footprint**: see [docs/contract-storage-footprint.md](docs/contract-storage-footprint.md) — what each vault-registry ledger entry costs in XDR bytes, and the budgets that keep it from growing silently; regenerate with `make footprint`.
-- **Reconciliation**: see [docs/reconciliation.md](docs/reconciliation.md) — detects and reports drift between the DB and the on-chain vault registry; run with `pnpm reconcile` from `server/`.
 
 ## Testing the 402 Flow
 

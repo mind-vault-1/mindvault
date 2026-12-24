@@ -33,7 +33,7 @@ fn add_verifier_helper<'a>(
 
 #[test]
 fn creator_earnings_estimate_returns_zero_for_new_creator() {
-    let (env, creator, client) = setup();
+    let (_env, creator, client) = setup();
     let est = client.creator_earnings_estimate(&creator);
     assert_eq!(est.creator, creator);
     assert_eq!(est.total_settled, 0i128);
@@ -281,6 +281,54 @@ fn verifier_status_history_is_per_verifier() {
     let v2_page = client.get_verifier_status_history(&v2, &0u32, &20u32);
     assert_eq!(v1_page.items.len(), 1u32);
     assert_eq!(v2_page.items.len(), 0u32);
+}
+
+#[test]
+fn verifier_status_history_equal_ledger_updates_never_skip_or_duplicate_across_pages() {
+    let (env, creator, client) = setup();
+    let verifier = add_verifier_helper(&env, &client);
+
+    // Freeze the ledger so every status update has the same `ledger` value.
+    env.ledger().set_sequence_number(500);
+
+    let mut expected_ids = alloc::vec::Vec::new();
+    for i in 0..5u32 {
+        let id = String::from_str(&env, &format!("eqledg{i:02}"));
+        client.register(
+            &creator,
+            &id,
+            &100_000i128,
+            &String::from_str(&env, "ipfs://hist"),
+            &empty_tags(&env),
+        );
+        client.set_verification_status(&id, &verifier, &VerificationStatus::Verified, &None);
+        expected_ids.push(id);
+    }
+
+    // Walk the same five updates with two different page sizes. Every entry
+    // must be returned exactly once, in insertion order, regardless of where
+    // the equal-ledger page boundaries fall.
+    for step in [1u32, 2u32] {
+        let mut cursor = Some(0u32);
+        let mut collected = alloc::vec::Vec::new();
+        let mut pages = 0u32;
+        while let Some(current) = cursor {
+            let page = client.get_verifier_status_history(&verifier, &current, &step);
+            pages += 1;
+            for idx in 0..page.items.len() {
+                collected.push(page.items.get(idx).unwrap());
+            }
+            cursor = page.next_cursor;
+        }
+
+        assert_eq!(pages, 5u32.div_ceil(step));
+        assert_eq!(collected.len(), expected_ids.len());
+        for (idx, entry) in collected.iter().enumerate() {
+            assert_eq!(entry.ledger, 500u32);
+            assert_eq!(entry.seq, idx as u32);
+            assert_eq!(entry.resource_id, expected_ids[idx]);
+        }
+    }
 }
 
 // ── Issue #806: list_by_state ─────────────────────────────────────────────────
@@ -605,4 +653,37 @@ fn transfer_ownership_with_terms_clears_pending_transfer() {
     // cancel_transfer should error NoPendingTransfer (bob is the new owner).
     let res = client.try_cancel_transfer(&id);
     assert_eq!(res, Err(Ok(Error::NoPendingTransfer)));
+}
+
+// ── Revocation reason hash field (contribution towards attestation revocation) ─
+
+#[test]
+fn verifier_status_history_includes_revocation_reason_hash_field() {
+    let (env, creator, client) = setup();
+    let verifier = add_verifier_helper(&env, &client);
+
+    let id = String::from_str(&env, "revhist");
+    client.register(
+        &creator,
+        &id,
+        &100_000i128,
+        &String::from_str(&env, "ipfs://revhist"),
+        &empty_tags(&env),
+    );
+
+    // Set verification status (revocation_reason_hash not yet used in set_verification_status)
+    client.set_verification_status(
+        &id,
+        &verifier,
+        &VerificationStatus::Verified,
+        &Some(String::from_str(&env, "sha256:abc123")),
+    );
+
+    let page = client.get_verifier_status_history(&verifier, &0u32, &20u32);
+    assert_eq!(page.items.len(), 1u32);
+
+    let entry = page.items.get(0).unwrap();
+    // Field should be present and set to None (placeholder for future revocation implementation)
+    assert_eq!(entry.revocation_reason_hash, None);
+    assert_eq!(entry.attestation_hash, Some(String::from_str(&env, "sha256:abc123")));
 }

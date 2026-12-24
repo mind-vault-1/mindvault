@@ -74,6 +74,8 @@ describe("representative payloads match advertised required keys", () => {
     assertKeys(CATALOG_LIST_OUTPUT_SCHEMA, {
       items: [{ id: "mock-1", title: "Intro", price: "1.5", description: null, accessUrl: null }],
       notice: null,
+      cacheStatus: "live",
+      nextCursor: null,
       truncated: false,
     });
   });
@@ -87,6 +89,7 @@ describe("representative payloads match advertised required keys", () => {
       type: "link",
       verificationStatus: "verified",
       accessUrl: "https://example.com",
+      cacheStatus: "live",
     });
   });
 
@@ -160,6 +163,7 @@ describe("representative payloads match advertised required keys", () => {
       x402Network: "stellar:testnet",
       resourceFields: ["id"],
       mainnetDiagnostics: "",
+      schemaVersion: { detected: 7, supported: [6, 7], current: 7, status: "supported" },
     });
     assertKeys(RECOVER_CACHE_OUTPUT_SCHEMA, {
       source: "mcp",

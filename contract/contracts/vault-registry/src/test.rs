@@ -60,6 +60,40 @@ fn tags(env: &Env, items: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn metadata_schema_id_is_optional_creator_metadata() {
+    let (env, _, _, client, id) = setup_strict_auth();
+    let schema = String::from_str(&env, &"s".repeat(MAX_METADATA_SCHEMA_ID_LEN as usize));
+    assert_eq!(client.get_metadata_schema_id(&id), None);
+    assert!(client
+        .try_set_metadata_schema_id(&id, &Some(schema.clone()))
+        .is_err());
+    assert_eq!(client.get_metadata_schema_id(&id), None);
+
+    client
+        .mock_all_auths()
+        .set_metadata_schema_id(&id, &Some(schema.clone()));
+    let revision = client.get_revision(&id);
+    let too_long = String::from_str(&env, &"s".repeat(MAX_METADATA_SCHEMA_ID_LEN as usize + 1));
+    assert_eq!(
+        client
+            .mock_all_auths()
+            .try_set_metadata_schema_id(&id, &Some(too_long)),
+        Err(Ok(Error::MetadataTooLong))
+    );
+    assert_eq!(client.get_metadata_schema_id(&id), Some(schema.clone()));
+    assert_eq!(client.get_revision(&id), revision);
+    client.mock_all_auths().set_metadata_schema_id(&id, &None);
+    assert_eq!(client.get_metadata_schema_id(&id), None);
+    client.mock_all_auths().freeze_metadata(&id);
+    assert_eq!(
+        client
+            .mock_all_auths()
+            .try_set_metadata_schema_id(&id, &Some(schema)),
+        Err(Ok(Error::MetadataFrozen))
+    );
+}
+
+#[test]
 fn register_then_read() {
     let (env, creator, client) = setup();
     let id = String::from_str(&env, "swcn98besxpp6t1u8e77fqz3");
@@ -322,10 +356,14 @@ fn register_batch_handles_empty_batch() {
     let (env, creator, client) = setup();
 
     let items = Vec::new(&env);
-    let result = client.register_batch(&creator, &items);
-
-    assert_eq!(result.succeeded.len(), 0);
-    assert_eq!(result.failed.len(), 0);
+    // An empty batch is now rejected with BatchTooLarge to prevent callers
+    // from silently succeeding on an unintended no-op (#1014).
+    let res = client.try_register_batch(&creator, &items);
+    assert_eq!(
+        res,
+        Err(Ok(Error::BatchTooLarge)),
+        "empty register_batch must be rejected, not silently succeed"
+    );
 }
 
 #[test]
@@ -363,6 +401,123 @@ fn register_batch_with_content_hashes() {
     assert_eq!(r1.content_hash, None);
 }
 
+// ─── register_batch within-batch duplicate ids (#967) ─────────────────────
+
+#[test]
+fn register_batch_rejects_duplicate_ids_within_batch() {
+    let (env, creator, client) = setup();
+
+    let mut items = Vec::new(&env);
+    for _ in 0..2 {
+        items.push_back(BatchRegisterItem {
+            id: String::from_str(&env, "dup0"),
+            price: 100i128,
+            metadata: String::from_str(&env, "ipfs://QmDup"),
+            tags: empty_tags(&env),
+            content_hash: None,
+        });
+    }
+
+    let res = client.try_register_batch(&creator, &items);
+    assert_eq!(
+        res,
+        Err(Ok(Error::AlreadyRegistered)),
+        "a repeated id inside one register_batch call must abort with a stable error"
+    );
+
+    // No partial effects: the id was not registered, and the counter is intact.
+    assert!(!client.exists(&String::from_str(&env, "dup0")));
+    assert_eq!(client.count(), 0);
+}
+
+#[test]
+fn register_batch_duplicate_ids_leave_no_events() {
+    let (env, creator, client) = setup();
+
+    let mut items = Vec::new(&env);
+    items.push_back(BatchRegisterItem {
+        id: String::from_str(&env, "dup1"),
+        price: 100i128,
+        metadata: String::from_str(&env, "ipfs://QmA"),
+        tags: empty_tags(&env),
+        content_hash: None,
+    });
+    items.push_back(BatchRegisterItem {
+        id: String::from_str(&env, "dup1"),
+        price: 200i128,
+        metadata: String::from_str(&env, "ipfs://QmB"),
+        tags: empty_tags(&env),
+        content_hash: None,
+    });
+
+    let res = client.try_register_batch(&creator, &items);
+    assert_eq!(res, Err(Ok(Error::AlreadyRegistered)));
+    // A rejected call must not emit register events.
+    assert_eq!(env.events().all().len(), 0);
+}
+
+#[test]
+fn register_batch_rejects_duplicates_even_when_other_items_valid() {
+    let (env, creator, client) = setup();
+
+    let mut items = Vec::new(&env);
+    items.push_back(BatchRegisterItem {
+        id: String::from_str(&env, "good0"),
+        price: 100i128,
+        metadata: String::from_str(&env, "ipfs://QmGood"),
+        tags: empty_tags(&env),
+        content_hash: None,
+    });
+    items.push_back(BatchRegisterItem {
+        id: String::from_str(&env, "dup2"),
+        price: 100i128,
+        metadata: String::from_str(&env, "ipfs://QmDup"),
+        tags: empty_tags(&env),
+        content_hash: None,
+    });
+    items.push_back(BatchRegisterItem {
+        id: String::from_str(&env, "dup2"),
+        price: 100i128,
+        metadata: String::from_str(&env, "ipfs://QmDup"),
+        tags: empty_tags(&env),
+        content_hash: None,
+    });
+
+    let res = client.try_register_batch(&creator, &items);
+    assert_eq!(res, Err(Ok(Error::AlreadyRegistered)));
+    // The valid sibling is also left unregistered — the whole call is atomic
+    // with respect to within-batch duplicate detection.
+    assert!(!client.exists(&String::from_str(&env, "good0")));
+    assert!(!client.exists(&String::from_str(&env, "dup2")));
+    assert_eq!(client.count(), 0);
+}
+
+#[test]
+fn register_batch_allows_distinct_ids_as_before() {
+    let (env, creator, client) = setup();
+
+    let mut items = Vec::new(&env);
+    items.push_back(BatchRegisterItem {
+        id: String::from_str(&env, "dist0"),
+        price: 100i128,
+        metadata: String::from_str(&env, "ipfs://Qm0"),
+        tags: empty_tags(&env),
+        content_hash: None,
+    });
+    items.push_back(BatchRegisterItem {
+        id: String::from_str(&env, "dist1"),
+        price: 100i128,
+        metadata: String::from_str(&env, "ipfs://Qm1"),
+        tags: empty_tags(&env),
+        content_hash: None,
+    });
+
+    let result = client.register_batch(&creator, &items);
+    assert_eq!(result.succeeded.len(), 2);
+    assert_eq!(result.failed.len(), 0);
+    assert_eq!(client.count(), 2);
+}
+
 // ─── register_batch listing-default parity (#773) ─────────────────────────
 
 #[test]
@@ -375,7 +530,7 @@ fn register_batch_contract_paused_aborts_entire_batch() {
     // Pre-register one item so the batch has something before the paused item.
     client.register(
         &creator,
-        &String::from_str(&env, "before-pause"),
+        &String::from_str(&env, "beforepause"),
         &100i128,
         &String::from_str(&env, "ipfs://m"),
         &empty_tags(&env),
@@ -1079,6 +1234,19 @@ fn set_price_many_rejects_oversized_batches() {
 }
 
 #[test]
+fn set_price_many_rejects_empty_batch() {
+    // An empty batch is rejected with BatchTooLarge to prevent callers from
+    // silently succeeding on an unintended no-op (#1014).
+    let (env, creator, client) = setup();
+    let updates: Vec<BatchPriceUpdate> = Vec::new(&env);
+    assert_eq!(
+        client.try_set_price_many(&creator, &updates),
+        Err(Ok(Error::BatchTooLarge)),
+        "empty set_price_many must be rejected, not silently succeed"
+    );
+}
+
+#[test]
 fn update_metadata_changes_pointer() {
     let (env, creator, client) = setup();
     let id = String::from_str(&env, "r2");
@@ -1120,6 +1288,154 @@ fn register_with_hash_immutably_binds_metadata_pointer() {
     let resource = client.get(&id);
     assert_eq!(resource.metadata, metadata);
     assert_eq!(resource.content_hash, Some(content_hash));
+}
+
+#[test]
+fn content_and_attestation_hashes_normalize_consistently_across_methods() {
+    let (env, creator, _admin, client) = setup_with_admin();
+    let verifier = Address::generate(&env);
+    client.add_verifier(&verifier);
+    let expected = String::from_str(&env, "sha256:abcd1234ef56");
+    let metadata = String::from_str(&env, "ipfs://QmNormalize");
+
+    // Every accepted spelling of the same digest must land on one canonical
+    // value, whether it arrives through register_with_hash, register_with_memo,
+    // register_batch, or set_verification_status.
+    let variants = [
+        "  SHA256:AbCd1234Ef56  ",
+        "SHA-256:0xABCD1234EF56",
+        "0xAbCd1234Ef56",
+        "  abcd1234ef56\t\n",
+    ];
+    for (index, raw_hash) in variants.iter().enumerate() {
+        let id = String::from_str(&env, &alloc::format!("normhash{index}"));
+        let input = String::from_str(&env, raw_hash);
+        if index == 1 {
+            client.register_with_memo(
+                &creator,
+                &id,
+                &100i128,
+                &metadata,
+                &empty_tags(&env),
+                &Some(input.clone()),
+                &Some(BytesN::from_array(&env, &[index as u8; 32])),
+            );
+        } else {
+            client.register_with_hash(
+                &creator,
+                &id,
+                &100i128,
+                &metadata,
+                &empty_tags(&env),
+                &Some(input.clone()),
+            );
+        }
+        assert_eq!(client.get(&id).content_hash, Some(expected.clone()));
+
+        client.set_verification_status(&id, &verifier, &VerificationStatus::Verified, &Some(input));
+        assert_eq!(client.get_attestation_hash(&id), Some(expected.clone()));
+    }
+
+    let mut items = Vec::new(&env);
+    items.push_back(BatchRegisterItem {
+        id: String::from_str(&env, "normbatch"),
+        price: 100i128,
+        metadata: metadata.clone(),
+        tags: empty_tags(&env),
+        content_hash: Some(String::from_str(&env, "  SHA-256:0xABCD1234EF56\n")),
+    });
+    let result = client.register_batch(&creator, &items);
+    assert_eq!(result.succeeded.len(), 1);
+    assert_eq!(result.failed.len(), 0);
+    assert_eq!(
+        client
+            .get(&String::from_str(&env, "normbatch"))
+            .content_hash,
+        Some(expected.clone())
+    );
+
+    // Malformed encodings are rejected with the field's existing error.
+    let bad_hashes = ["   \t ", "sha256:ab cd", "0x", "sha/256:abcd"];
+    for (index, raw_hash) in bad_hashes.iter().enumerate() {
+        let id = String::from_str(&env, &alloc::format!("normbad{index}"));
+        assert_eq!(
+            client.try_register_with_hash(
+                &creator,
+                &id,
+                &100i128,
+                &metadata,
+                &empty_tags(&env),
+                &Some(String::from_str(&env, raw_hash)),
+            ),
+            Err(Ok(Error::ContentHashTooLong))
+        );
+    }
+
+    // The same malformed inputs cannot change an already-verified resource.
+    let verified_id = String::from_str(&env, "normhash0");
+    for raw_hash in bad_hashes {
+        assert_eq!(
+            client.try_set_verification_status(
+                &verified_id,
+                &verifier,
+                &VerificationStatus::Rejected,
+                &Some(String::from_str(&env, raw_hash)),
+            ),
+            Err(Ok(Error::AttestationHashTooLong))
+        );
+    }
+    assert_eq!(
+        client.get(&verified_id).verified,
+        VerificationStatus::Verified
+    );
+    assert_eq!(client.get_attestation_hash(&verified_id), Some(expected));
+}
+
+#[test]
+fn verify_attestation_hash_accepts_equivalent_and_legacy_encodings() {
+    fn uppercase_variant(env: &Env, canonical: &String) -> String {
+        let mut bytes = alloc::vec![0u8; canonical.len() as usize];
+        canonical.copy_into_slice(&mut bytes);
+        let mut variant: alloc::vec::Vec<u8> = alloc::vec![];
+        variant.extend_from_slice(b"  SHA-256:0x");
+        for &byte in &bytes[b"sha256:".len()..] {
+            variant.push(byte.to_ascii_uppercase());
+        }
+        variant.extend_from_slice(b"\n");
+        String::from_bytes(env, &variant)
+    }
+
+    let (env, creator, _admin, client) = setup_with_admin();
+    let id = register_default(&env, &creator, &client, "vnorm1");
+    let verifier = Address::generate(&env);
+    client.add_verifier(&verifier);
+    let document_hash = BytesN::from_array(&env, &[7u8; 32]);
+    let verified_expected =
+        client.compute_attestation_hash(&id, &VerificationStatus::Verified, &document_hash);
+
+    // A legacy mixed-case record written before canonical storage still
+    // verifies, without a storage migration.
+    client.set_verification_status(&id, &verifier, &VerificationStatus::Verified, &None);
+    let legacy = uppercase_variant(&env, &verified_expected);
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .set(&DataKey::AttestationHash(id.clone()), &legacy);
+    });
+    assert!(client.verify_attestation_hash(&id, &VerificationStatus::Verified, &document_hash));
+
+    // New writes canonicalize the mixed-case spelling on the way in.
+    let rejected_expected =
+        client.compute_attestation_hash(&id, &VerificationStatus::Rejected, &document_hash);
+    let rejected_variant = uppercase_variant(&env, &rejected_expected);
+    client.set_verification_status(
+        &id,
+        &verifier,
+        &VerificationStatus::Rejected,
+        &Some(rejected_variant),
+    );
+    assert_eq!(client.get_attestation_hash(&id), Some(rejected_expected));
+    assert!(client.verify_attestation_hash(&id, &VerificationStatus::Rejected, &document_hash));
 }
 
 #[test]
@@ -1324,6 +1640,67 @@ fn new_owner_can_propose_and_cancel_new_transfer_after_acceptance() {
     assert_eq!(client.get(&id).creator, new_owner);
 }
 
+// ── get_pending_transfer read (#1347) ─────────────────────────────────────────
+
+/// A proposed transfer is readable: `get_pending_transfer` returns the
+/// target address while the proposal is outstanding, and `None` for an id
+/// with no proposal at all.
+#[test]
+fn get_pending_transfer_returns_target_while_proposed() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "pendread1");
+    let proposed = Address::generate(&env);
+    client.register(
+        &creator,
+        &id,
+        &100i128,
+        &String::from_str(&env, "ipfs://m"),
+        &empty_tags(&env),
+    );
+
+    assert_eq!(client.get_pending_transfer(&id), None);
+    client.propose_transfer(&id, &proposed);
+    assert_eq!(client.get_pending_transfer(&id), Some(proposed));
+}
+
+/// Once accepted, the pending entry is removed and the read returns `None`.
+#[test]
+fn get_pending_transfer_none_after_accept() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "pendread2");
+    let new_owner = Address::generate(&env);
+    client.register(
+        &creator,
+        &id,
+        &100i128,
+        &String::from_str(&env, "ipfs://m"),
+        &empty_tags(&env),
+    );
+    client.propose_transfer(&id, &new_owner);
+    client.accept_transfer(&id);
+
+    assert_eq!(client.get_pending_transfer(&id), None);
+}
+
+/// Once cancelled, the pending entry is removed and the read returns `None`.
+#[test]
+fn get_pending_transfer_none_after_cancel() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "pendread3");
+    let proposed = Address::generate(&env);
+    client.register(
+        &creator,
+        &id,
+        &100i128,
+        &String::from_str(&env, "ipfs://m"),
+        &empty_tags(&env),
+    );
+    client.propose_transfer(&id, &proposed);
+    client.cancel_transfer(&id);
+
+    assert_eq!(client.get_pending_transfer(&id), None);
+}
+
 #[test]
 fn set_listed_toggles_listing_state() {
     let (env, creator, client) = setup();
@@ -1382,6 +1759,19 @@ fn set_price_preserves_other_fields() {
     assert_eq!(resource.metadata, metadata);
     assert_eq!(resource.creator, creator);
     assert!(resource.listed);
+}
+
+/// `get_price` reads only the price field and errors `NotFound` for an
+/// unregistered id (#1349).
+#[test]
+fn get_price_returns_price_and_errors_when_missing() {
+    let (env, creator, client) = setup();
+    let id = register_priced(&env, &creator, &client, "priceread", 4_200);
+
+    assert_eq!(client.get_price(&id), 4_200i128);
+
+    let missing = String::from_str(&env, "pricemiss");
+    assert_eq!(client.try_get_price(&missing), Err(Ok(Error::NotFound)));
 }
 
 #[test]
@@ -2480,6 +2870,51 @@ fn admin_transfer_nominate_then_accept() {
 }
 
 #[test]
+fn admin_handoff_requires_the_nominees_signature_before_privileges_move() {
+    let (env, _, admin, client) = setup_with_admin();
+    let nominee = Address::generate(&env);
+    env.mock_auths(&[]);
+    assert!(client.try_nominate_new_admin(&nominee).is_err());
+    assert_eq!(client.pending_admin(), None);
+    client.mock_all_auths().nominate_new_admin(&nominee);
+    assert_eq!(
+        client.try_set_paused(&nominee, &true),
+        Err(Ok(Error::Unauthorized))
+    );
+
+    env.ledger()
+        .set_sequence_number(env.ledger().sequence() + ADMIN_NOMINATION_MIN_GAP);
+    let accept = MockAuthInvoke {
+        contract: &client.address,
+        fn_name: "accept_admin",
+        args: (nominee.clone(),).into_val(&env),
+        sub_invokes: &[],
+    };
+    let wrong = [MockAuth {
+        address: &admin,
+        invoke: &accept,
+    }];
+    assert!(client
+        .mock_auths(&wrong)
+        .try_accept_admin(&nominee)
+        .is_err());
+    assert_eq!(client.admin(), Some(admin.clone()));
+    assert_eq!(client.pending_admin(), Some(nominee.clone()));
+
+    let signed = [MockAuth {
+        address: &nominee,
+        invoke: &accept,
+    }];
+    client.mock_auths(&signed).accept_admin(&nominee);
+    assert_eq!(
+        client.try_set_paused(&admin, &true),
+        Err(Ok(Error::Unauthorized))
+    );
+    client.mock_all_auths().set_paused(&nominee, &true);
+    assert!(client.is_paused());
+}
+
+#[test]
 fn expired_admin_nomination_can_be_replaced() {
     let (env, _creator, client) = setup();
     let admin = Address::generate(&env);
@@ -2494,6 +2929,8 @@ fn expired_admin_nomination_can_be_replaced() {
     assert_eq!(client.try_nominate_new_admin(&replacement), Ok(Ok(())));
     assert_eq!(client.pending_admin(), Some(replacement.clone()));
     assert!(client.pending_admin_expiry().unwrap() > expiry);
+    env.ledger()
+        .set_sequence_number(env.ledger().sequence() + ADMIN_NOMINATION_MIN_GAP);
     client.accept_admin(&replacement);
     assert_eq!(client.admin(), Some(replacement));
 }
@@ -4462,7 +4899,9 @@ where
     D: TryFromVal<Env, Val>,
 {
     let events = env.events().all();
-    for i in 0..events.len() {
+    let mut i = events.len();
+    while i > 0 {
+        i -= 1;
         let (address, topics, data) = events.get(i).unwrap();
         if address != *contract || topic0_symbol(env, &topics) != Some(Symbol::new(env, topic)) {
             continue;
@@ -4694,6 +5133,8 @@ fn full_workflow_emits_exactly_the_documented_events() {
     // `pause_until`).
     client.set_royalty_recipient(&r1, &Some(bob.clone())); // -> "setroyal"
     record(&env, &client, &mut observed);
+    client.set_royalty_opt_out(&r1, &true); // -> "royopt"
+    record(&env, &client, &mut observed);
     client.set_metadata_pointers(
         &r1,
         &Vec::from_array(
@@ -4718,6 +5159,16 @@ fn full_workflow_emits_exactly_the_documented_events() {
     client.accept_admin(&admin2);
     record(&env, &client, &mut observed);
 
+    // Nominate then cancel a pending admin nomination (#980) -> "nomcncl".
+    let canceled = Address::generate(&env);
+    client.nominate_new_admin(&canceled);
+    record(&env, &client, &mut observed);
+    client.cancel_admin_nomination(&admin2);
+    record(&env, &client, &mut observed);
+
+    client.set_registry_terms_hash(&String::from_str(&env, "regterms")); // -> "setregt"
+    record(&env, &client, &mut observed);
+
     // Verifier role, verification mirror, freeze, and index repair.
     let old_verifier = Address::generate(&env);
     let verifier = Address::generate(&env);
@@ -4728,8 +5179,8 @@ fn full_workflow_emits_exactly_the_documented_events() {
     client.set_verification_status(&r2, &verifier, &VerificationStatus::Verified, &None); // -> "verify"
     record(&env, &client, &mut observed);
     client.set_fee_config(&FeeConfig {
-        platform_fee_bps: 100,
-        royalty_bps: 100,
+        platform_fee_bps: 60,
+        royalty_bps: 30,
         fee_recipient: Some(admin2.clone()),
     }); // -> "setfee"
     record(&env, &client, &mut observed);
@@ -4757,20 +5208,49 @@ fn full_workflow_emits_exactly_the_documented_events() {
         &String::from_str(&env, "sha256anchor2"),
     )); // -> "anchrfail"
     record(&env, &client, &mut observed);
-    // Keep retrying past the back-off window until the pair's attempt cap is
+    // Rejections for a pair that already has an anchor are reported but not
+    // counted, so drive the attempt cap with another buyer reusing the hash
+    // bound to `buyer`. Retry past the back-off window until the cap is
     // reached; the attempt that reaches it also emits "anchrxhst".
-    for _ in 1..MAX_ANCHOR_ATTEMPTS {
-        env.ledger()
-            .set_sequence_number(env.ledger().sequence() + ANCHOR_RETRY_BACKOFF_LEDGERS);
+    let other_buyer = Address::generate(&env);
+    for attempt in 0..MAX_ANCHOR_ATTEMPTS {
+        if attempt > 0 {
+            env.ledger()
+                .set_sequence_number(env.ledger().sequence() + ANCHOR_RETRY_BACKOFF_LEDGERS);
+        }
         assert!(!client.attempt_anchor_purchase_receipt(
             &verifier,
             &r0,
-            &buyer,
-            &String::from_str(&env, "sha256anchor2"),
+            &other_buyer,
+            &String::from_str(&env, "sha256anchor"),
         )); // -> "anchrfail" (+ "anchrxhst" on the last one)
         record(&env, &client, &mut observed);
     }
     client.remove_verifier(&verifier); // -> "rmverif"
+    record(&env, &client, &mut observed);
+
+    // Two-step verifier rotation (#1239): propose → accept (emits `verprop`,
+    // `veracc`) and propose → cancel (emits `verprop`, `vercncl`).
+    let v_two_step = Address::generate(&env);
+    let v_two_step_next = Address::generate(&env);
+    let v_cancel_next = Address::generate(&env);
+    client.add_verifier(&v_two_step); // -> "addverif"
+    record(&env, &client, &mut observed);
+    let seq_before_prop = env.ledger().sequence();
+    client.propose_verifier_rotation(&v_two_step, &v_two_step_next); // -> "verprop"
+    record(&env, &client, &mut observed);
+    env.ledger()
+        .set_sequence_number(seq_before_prop + VERIFIER_ROTATION_MIN_GAP);
+    client.accept_verifier_rotation(&v_two_step_next); // -> "veracc"
+    record(&env, &client, &mut observed);
+    // Now v_two_step_next holds the role; propose and cancel for `vercncl`.
+    let seq_before_prop2 = env.ledger().sequence();
+    client.propose_verifier_rotation(&v_two_step_next, &v_cancel_next); // -> "verprop"
+    record(&env, &client, &mut observed);
+    env.ledger().set_sequence_number(seq_before_prop2 + 1);
+    client.cancel_verifier_rotation(&admin2); // -> "vercncl"
+    record(&env, &client, &mut observed);
+    client.remove_verifier(&v_two_step_next); // -> "rmverif"
     record(&env, &client, &mut observed);
 
     client.freeze_metadata(&r2); // -> "freeze"
@@ -4810,6 +5290,15 @@ fn full_workflow_emits_exactly_the_documented_events() {
     // Payments require a listed resource; r0 was delisted above.
     client.set_listed(&r0, &true); // -> "setlisted"
     record(&env, &client, &mut observed);
+    client.simulate_record_payment(
+        &settler,
+        &workflow_receipt,
+        &r0,
+        &payer,
+        &200i128,
+        &String::from_str(&env, "txhash123"),
+    ); // -> "simvalid"
+    record(&env, &client, &mut observed);
     client.record_payment(
         &settler,
         &workflow_receipt,
@@ -4820,6 +5309,28 @@ fn full_workflow_emits_exactly_the_documented_events() {
     ); // -> "payment"
     record(&env, &client, &mut observed);
     client.settle_payment(&settler, &workflow_receipt); // -> "settle"
+    record(&env, &client, &mut observed);
+    client.simulate_record_payment(
+        &settler,
+        &String::from_str(&env, "wfrcpt2"),
+        &r0,
+        &payer,
+        &200i128,
+        &String::from_str(&env, "txhash124"),
+    ); // -> "simvalid"
+    record(&env, &client, &mut observed);
+    client.claim_fees(); // -> "claimfee"
+    record(&env, &client, &mut observed);
+    client.set_refund_window(&admin2, &(DAY_IN_LEDGERS * 2)); // -> "refwin"
+    record(&env, &client, &mut observed);
+    client.record_admin_refund(
+        &admin2,
+        &String::from_str(&env, "wfrefund1"),
+        &workflow_receipt,
+        &payer,
+        &50i128,
+        &String::from_str(&env, "refundtx1"),
+    ); // -> "refund"
     record(&env, &client, &mut observed);
     // Time-limited access leases: buy (pending), settle, revoke.
     let lease_amount = client.lease_price(&r0, &LeaseTier::Hour);
@@ -4844,6 +5355,14 @@ fn full_workflow_emits_exactly_the_documented_events() {
     record(&env, &client, &mut observed);
     client.set_paused(&admin2, &false);
     record(&env, &client, &mut observed);
+    client.set_payment_paused(&admin2, &true); // -> "payment_pause"
+    record(&env, &client, &mut observed);
+    client.set_payment_paused_until(&admin2, &200); // -> "payment_pause", "payment_pause_until"
+    record(&env, &client, &mut observed);
+    client.set_payment_paused(&admin2, &false);
+    record(&env, &client, &mut observed);
+    client.set_maintenance_status(&admin2, &MaintenanceKind::Scheduled, &1u32); // -> "mntstat"
+    record(&env, &client, &mut observed);
 
     // Network bootstrap and the creator reactivation path round out the
     // documented event schema (`netinit` was already observed above, so this
@@ -4857,11 +5376,26 @@ fn full_workflow_emits_exactly_the_documented_events() {
     let moderator = Address::generate(&env);
     client.add_moderator(&moderator); // -> "addmod"
     record(&env, &client, &mut observed);
+    client.set_flag_resolution_window(&10); // -> "flagwin"
+    record(&env, &client, &mut observed);
     client.flag_resource(&r0, &moderator, &FlagReason::Spam); // -> "flag"
     record(&env, &client, &mut observed);
     client.set_flag_reason_hash(&r0, &moderator, &String::from_str(&env, "reasonhash")); // -> "flagrsn"
     record(&env, &client, &mut observed);
     client.unflag_resource(&r0, &moderator); // -> "unflag"
+    record(&env, &client, &mut observed);
+    assert_eq!(client.get_flag_deadline(&r0), None);
+    client.flag_resource(&r0, &moderator, &FlagReason::Spam);
+    let deadline = client.get_flag_deadline(&r0).expect("flag has a deadline");
+    env.ledger().set_sequence_number(deadline);
+    assert!(!client.is_flag_overdue(&r0));
+    assert_eq!(
+        client.try_force_resolve_flag(&r0, &admin2),
+        Err(Ok(Error::FlagNotOverdue)),
+    );
+    env.ledger().set_sequence_number(deadline + 1);
+    assert!(client.is_flag_overdue(&r0));
+    client.force_resolve_flag(&r0, &admin2); // -> "flagfrc", "unflag"
     record(&env, &client, &mut observed);
     client.remove_moderator(&moderator); // -> "rmmod"
     record(&env, &client, &mut observed);
@@ -4892,8 +5426,14 @@ fn full_workflow_emits_exactly_the_documented_events() {
 
 // ── Fee configuration and basis-point calculation ───────────────────────────
 
+/// Preview helper under test. Tests deliberately call the same private
+/// helpers that `settle_payment` uses so a rounding change cannot drift.
 fn fee_amount(amount: i128, fee_bps: u32) -> i128 {
-    amount * i128::from(fee_bps) / i128::from(FEE_BPS_DENOM)
+    VaultRegistry::fee_amount_from_bps(amount, fee_bps)
+}
+
+fn fee_destination_amount(platform_amount: i128, destination_bps: u32) -> i128 {
+    VaultRegistry::fee_destination_amount(platform_amount, destination_bps)
 }
 
 #[test]
@@ -4913,6 +5453,157 @@ fn fee_amount_calculation_truncates_fractional_stroops() {
 fn fee_amount_calculation_handles_maximum_rate_and_large_amount() {
     assert_eq!(fee_amount(1_000_000, MAX_FEE_BPS), 500_000);
     assert_eq!(fee_amount(MAX_PRICE, MAX_FEE_BPS), 500_000_000_000_000_000);
+}
+
+#[test]
+fn fee_preview_floor_matches_accrued_fee_at_truncation_boundaries() {
+    let (env, creator, admin, settler, client) = setup_with_settler();
+    client.set_fee_config(&FeeConfig {
+        platform_fee_bps: 100,
+        royalty_bps: 0,
+        fee_recipient: Some(admin.clone()),
+    });
+    let destination = FeeDestinationConfig {
+        bps: 5_000,
+        destination: FeeDestination::Burn,
+    };
+    client.set_fee_destination(&destination);
+
+    // 1 base unit of fee sits exactly on the floor boundary; 99 units are
+    // rounded away. Both must agree with the persisted accrued fee.
+    // Prices must exceed combined_fee_bps (100) per validate_price.
+    for (index, (price, expected_fee)) in
+        [(201i128, 2i128), (199i128, 1i128)].into_iter().enumerate()
+    {
+        let id = if index == 0 { "feebnd01" } else { "feebnd02" };
+        let id = register_priced(&env, &creator, &client, id, price);
+        let receipt_id = String::from_str(&env, if index == 0 { "feebndr1" } else { "feebndr2" });
+        let payer = Address::generate(&env);
+        let preview = fee_amount(price, 100);
+        assert_eq!(preview, expected_fee);
+        let destination_share = fee_destination_amount(preview, destination.bps);
+        assert_eq!(destination_share + (preview - destination_share), preview);
+
+        client.record_payment(
+            &settler,
+            &receipt_id,
+            &id,
+            &payer,
+            &price,
+            &String::from_str(&env, if index == 0 { "feebndx1" } else { "feebndx2" }),
+        );
+        client.settle_payment(&settler, &receipt_id);
+
+        assert_eq!(client.get_payment(&receipt_id).amount, price);
+        assert_eq!(client.get_accrued_fees(), preview);
+        client.claim_fees();
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn cumulative_refunds_never_exceed_payment(
+        payment_amount in 10_000i128..1_000_000_000i128,
+        refund_bps in 1u32..=10_000u32,
+    ) {
+        let (env, creator, _admin, settler, client) = setup_with_settler();
+        let id = register_priced(&env, &creator, &client, "refundprp", payment_amount);
+        let payer = Address::generate(&env);
+        let payment_id = String::from_str(&env, "payprop01");
+        let first_refund = payment_amount * i128::from(refund_bps) / i128::from(FEE_BPS_DENOM);
+
+        client.record_payment(
+            &settler,
+            &payment_id,
+            &id,
+            &payer,
+            &payment_amount,
+            &String::from_str(&env, "paytxprop01"),
+        );
+        client.settle_payment(&settler, &payment_id);
+        client.record_creator_refund(
+            &creator,
+            &String::from_str(&env, "refundprop1"),
+            &payment_id,
+            &payer,
+            &first_refund,
+            &String::from_str(&env, "reftxprop01"),
+        );
+
+        let excess = payment_amount - first_refund + 1;
+        prop_assert_eq!(
+            client.try_record_creator_refund(
+                &creator,
+                &String::from_str(&env, "refundprop2"),
+                &payment_id,
+                &payer,
+                &excess,
+                &String::from_str(&env, "reftxprop02"),
+            ),
+            Err(Ok(Error::PaymentAmountMismatch)),
+        );
+        prop_assert!(client.get_refunded_amount(&payment_id) <= payment_amount);
+        prop_assert_eq!(client.get_refunded_amount(&payment_id), first_refund);
+    }
+
+    /// A quote produced from fee basis points must equal the fee persisted by
+    /// settlement for every fee/price boundary, including tiny amounts where
+    /// integer division drops the whole fee.
+    #[test]
+    fn fee_preview_matches_persisted_receipt_across_fee_and_price_boundaries(
+        price in 1i128..=20_000i128,
+        platform_fee_bps in 0u32..=MAX_FEE_BPS,
+        royalty_bps in 0u32..=MAX_FEE_BPS,
+        destination_bps in 1u32..=FEE_BPS_DENOM,
+    ) {
+        let combined_bps = platform_fee_bps + royalty_bps;
+        prop_assume!(combined_bps <= MAX_FEE_BPS);
+        prop_assume!(price > i128::from(combined_bps));
+
+        let (env, creator, admin, settler, client) = setup_with_settler();
+        client.set_fee_config(&FeeConfig {
+            platform_fee_bps,
+            royalty_bps,
+            fee_recipient: Some(admin),
+        });
+        let destination = if platform_fee_bps == 0 {
+            FeeDestinationConfig {
+                bps: 0,
+                destination: FeeDestination::None,
+            }
+        } else {
+            let config = FeeDestinationConfig {
+                bps: destination_bps,
+                destination: FeeDestination::Burn,
+            };
+            client.set_fee_destination(&config);
+            config
+        };
+
+        let id = register_priced(&env, &creator, &client, "feeprop1", price);
+        let receipt_id = String::from_str(&env, "feeprop01");
+        let payer = Address::generate(&env);
+        let preview = fee_amount(price, platform_fee_bps);
+        let destination_share = fee_destination_amount(preview, destination.bps);
+
+        prop_assert_eq!(destination_share + (preview - destination_share), preview);
+        prop_assert!(preview <= price);
+
+        client.record_payment(
+            &settler,
+            &receipt_id,
+            &id,
+            &payer,
+            &price,
+            &String::from_str(&env, "feeproptx01"),
+        );
+        client.settle_payment(&settler, &receipt_id);
+
+        prop_assert_eq!(client.get_payment(&receipt_id).amount, price);
+        prop_assert_eq!(client.get_accrued_fees(), preview);
+    }
 }
 
 #[test]
@@ -5512,7 +6203,7 @@ fn remove_verifier_revokes_verification_ability() {
 
 #[test]
 fn admin_can_rotate_verifier_with_audit_event() {
-    let (env, _creator, _admin, client) = setup_with_admin();
+    let (env, _creator, admin, client) = setup_with_admin();
     let old_verifier = Address::generate(&env);
     let new_verifier = Address::generate(&env);
 
@@ -5541,6 +6232,7 @@ fn admin_can_rotate_verifier_with_audit_event() {
         assert_eq!(
             payload,
             VerifierRotation {
+                admin: admin.clone(),
                 old_verifier: old_verifier.clone(),
                 new_verifier: new_verifier.clone(),
                 ledger,
@@ -6149,6 +6841,42 @@ fn verification_status_preserves_explicit_attestation_hash_algorithm() {
     assert_eq!(client.get_attestation_hash(&id), Some(hash_val));
 }
 
+#[test]
+fn verification_status_history_records_no_revocation_reason() {
+    let (env, creator, _admin, client) = setup_with_admin();
+    let id = register_default(&env, &creator, &client, "vresreason");
+    let verifier = Address::generate(&env);
+    client.add_verifier(&verifier);
+
+    client.set_verification_status(
+        &id,
+        &verifier,
+        &VerificationStatus::Verified,
+        &Some(String::from_str(&env, "hash-one")),
+    );
+    client.set_verification_status(&id, &verifier, &VerificationStatus::Rejected, &None);
+
+    let page = client.get_verifier_status_history(&verifier, &0, &20);
+    assert_eq!(page.items.len(), 2);
+
+    let first = page.items.get(0).unwrap();
+    assert_eq!(first.resource_id, id);
+    assert_eq!(first.old_status, VerificationStatus::Pending);
+    assert_eq!(first.new_status, VerificationStatus::Verified);
+    assert_eq!(
+        first.attestation_hash,
+        Some(String::from_str(&env, "sha256:hash-one"))
+    );
+    assert_eq!(first.revocation_reason_hash, None);
+
+    let second = page.items.get(1).unwrap();
+    assert_eq!(second.old_status, VerificationStatus::Verified);
+    assert_eq!(second.new_status, VerificationStatus::Rejected);
+    assert_eq!(second.attestation_hash, None);
+    // Current contract behavior: revocation reason is not captured.
+    assert_eq!(second.revocation_reason_hash, None);
+}
+
 // ─── Metadata freeze (#438) ────────────────────────────────────────────────
 
 /// `METHOD_SCHEMA` in lib.rs is the single source of truth for the contract's
@@ -6367,6 +7095,327 @@ fn frozen_resource_still_allows_price_listing_tags_and_ownership_mutations() {
     assert!(client.get(&id).frozen);
 }
 
+// ─── update_metadata_many (#968) and freeze invariants (#969) ─────────────
+
+#[test]
+fn update_metadata_many_updates_owned_resources() {
+    let (env, creator, client) = setup();
+    let id_a = register_default(&env, &creator, &client, "umma");
+    let id_b = register_default(&env, &creator, &client, "ummb");
+
+    let mut updates = Vec::new(&env);
+    updates.push_back(BatchMetadataUpdate {
+        id: id_a.clone(),
+        metadata: String::from_str(&env, "ipfs://newa"),
+    });
+    updates.push_back(BatchMetadataUpdate {
+        id: id_b.clone(),
+        metadata: String::from_str(&env, "ipfs://newb"),
+    });
+
+    client.update_metadata_many(&creator, &updates);
+    assert_eq!(
+        client.get(&id_a).metadata,
+        String::from_str(&env, "ipfs://newa")
+    );
+    assert_eq!(
+        client.get(&id_b).metadata,
+        String::from_str(&env, "ipfs://newb")
+    );
+}
+
+#[test]
+fn update_metadata_many_is_atomic_on_validation_failure() {
+    let (env, creator, client) = setup();
+    let id_a = register_default(&env, &creator, &client, "umaa");
+    let id_b = register_default(&env, &creator, &client, "umab");
+
+    let mut updates = Vec::new(&env);
+    updates.push_back(BatchMetadataUpdate {
+        id: id_a.clone(),
+        metadata: String::from_str(&env, "ipfs://good"),
+    });
+    updates.push_back(BatchMetadataUpdate {
+        id: id_b.clone(),
+        metadata: String::from_str(&env, "badprefix://nope"),
+    });
+
+    let res = client.try_update_metadata_many(&creator, &updates);
+    assert!(res.is_err(), "invalid pointer must fail the whole batch");
+    // No writes: both resources keep their original pointers.
+    assert_eq!(
+        client.get(&id_a).metadata,
+        String::from_str(&env, "ipfs://m")
+    );
+    assert_eq!(
+        client.get(&id_b).metadata,
+        String::from_str(&env, "ipfs://m")
+    );
+}
+
+#[test]
+fn update_metadata_many_rejects_frozen_resource() {
+    let (env, creator, client) = setup();
+    let id_ok = register_default(&env, &creator, &client, "umfo");
+    let id_frozen = register_default(&env, &creator, &client, "umff");
+    client.freeze_metadata(&id_frozen);
+
+    let mut updates = Vec::new(&env);
+    updates.push_back(BatchMetadataUpdate {
+        id: id_ok.clone(),
+        metadata: String::from_str(&env, "ipfs://ok"),
+    });
+    updates.push_back(BatchMetadataUpdate {
+        id: id_frozen.clone(),
+        metadata: String::from_str(&env, "ipfs://nope"),
+    });
+
+    let res = client.try_update_metadata_many(&creator, &updates);
+    assert_eq!(res, Err(Ok(Error::MetadataFrozen)));
+    // Atomic: the unfrozen sibling is also untouched.
+    assert_eq!(
+        client.get(&id_ok).metadata,
+        String::from_str(&env, "ipfs://m")
+    );
+}
+
+#[test]
+fn update_metadata_many_rejects_content_hash_resource() {
+    let (env, creator, client) = setup();
+    let id = String::from_str(&env, "umch");
+    client.register_with_hash(
+        &creator,
+        &id,
+        &100i128,
+        &String::from_str(&env, "ipfs://bound"),
+        &empty_tags(&env),
+        &Some(String::from_str(&env, "sha256:abcd1234")),
+    );
+
+    let mut updates = Vec::new(&env);
+    updates.push_back(BatchMetadataUpdate {
+        id: id.clone(),
+        metadata: String::from_str(&env, "ipfs://divergent"),
+    });
+
+    let res = client.try_update_metadata_many(&creator, &updates);
+    assert_eq!(res, Err(Ok(Error::MetadataFrozen)));
+}
+
+#[test]
+fn update_metadata_many_rejects_unauthorized_creator() {
+    let (env, creator, client) = setup();
+    let id = register_default(&env, &creator, &client, "umua");
+    let stranger = Address::generate(&env);
+
+    let mut updates = Vec::new(&env);
+    updates.push_back(BatchMetadataUpdate {
+        id,
+        metadata: String::from_str(&env, "ipfs://x"),
+    });
+
+    let res = client.try_update_metadata_many(&stranger, &updates);
+    assert_eq!(res, Err(Ok(Error::Unauthorized)));
+}
+
+#[test]
+fn update_metadata_many_rejects_oversized_batch() {
+    let (env, creator, client) = setup();
+    let mut updates = Vec::new(&env);
+    for i in 0..11u32 {
+        updates.push_back(BatchMetadataUpdate {
+            id: String::from_str(&env, "x"),
+            metadata: String::from_str(&env, "ipfs://m"),
+        });
+        let _ = i;
+    }
+    let res = client.try_update_metadata_many(&creator, &updates);
+    assert_eq!(res, Err(Ok(Error::BatchTooLarge)));
+}
+
+#[test]
+fn update_metadata_many_rejects_empty_batch() {
+    // An empty batch is rejected with BatchTooLarge to prevent callers from
+    // silently succeeding on an unintended no-op (#1014).
+    let (env, creator, client) = setup();
+    let updates: Vec<BatchMetadataUpdate> = Vec::new(&env);
+    let res = client.try_update_metadata_many(&creator, &updates);
+    assert_eq!(
+        res,
+        Err(Ok(Error::BatchTooLarge)),
+        "empty update_metadata_many must be rejected, not silently succeed"
+    );
+}
+
+#[test]
+fn update_metadata_many_emits_no_events_on_rejection() {
+    let (env, creator, client) = setup();
+    let id = register_default(&env, &creator, &client, "umne");
+    client.freeze_metadata(&id);
+
+    let mut updates = Vec::new(&env);
+    updates.push_back(BatchMetadataUpdate {
+        id,
+        metadata: String::from_str(&env, "ipfs://nope"),
+    });
+    let res = client.try_update_metadata_many(&creator, &updates);
+    assert_eq!(res, Err(Ok(Error::MetadataFrozen)));
+    // Rejected call must not emit update (`updmeta`) events.
+    let all = env.events().all();
+    let mut has_updmeta = false;
+    for i in 0..all.len() {
+        let (_, topics, _) = all.get(i).unwrap();
+        if topics.len() >= 2 {
+            let t0: soroban_sdk::Symbol = <soroban_sdk::Symbol as soroban_sdk::TryFromVal<
+                Env,
+                soroban_sdk::Val,
+            >>::try_from_val(
+                &env, &topics.get(0).unwrap()
+            )
+            .ok()
+            .unwrap();
+            if t0 == soroban_sdk::symbol_short!("updmeta") {
+                has_updmeta = true;
+            }
+        }
+    }
+    assert!(
+        !has_updmeta,
+        "rejected update_metadata_many must not emit updmeta"
+    );
+}
+
+#[test]
+fn frozen_resource_rejects_set_metadata_pointers_divergent_primary() {
+    let (env, creator, client) = setup();
+    let id = register_default(&env, &creator, &client, "fspd");
+    client.freeze_metadata(&id);
+
+    let pointers = Vec::from_array(
+        &env,
+        [
+            String::from_str(&env, "ipfs://newprimary"),
+            String::from_str(&env, "ar://mirror"),
+        ],
+    );
+    let res = client.try_set_metadata_pointers(&id, &pointers, &0);
+    assert_eq!(res, Err(Ok(Error::MetadataFrozen)));
+    assert_eq!(client.get(&id).metadata, String::from_str(&env, "ipfs://m"));
+}
+
+#[test]
+fn frozen_resource_set_metadata_pointers_same_primary_is_noop() {
+    let (env, creator, client) = setup();
+    let id = register_default(&env, &creator, &client, "fsps");
+    let orig = client.get(&id).metadata.clone();
+    client.freeze_metadata(&id);
+
+    // Re-publishing mirrors with the same primary is the documented no-op.
+    let pointers = Vec::from_array(&env, [orig.clone(), String::from_str(&env, "ar://mirror")]);
+    client.set_metadata_pointers(&id, &pointers, &0);
+    assert_eq!(client.get(&id).metadata, orig);
+    assert!(client.get(&id).frozen);
+}
+
+// ─── state_digest (#966) ──────────────────────────────────────────────────
+
+#[test]
+fn state_digest_is_deterministic_for_same_state() {
+    let (env, creator, client) = setup();
+    let _id = register_default(&env, &creator, &client, "dga");
+    let _id2 = register_default(&env, &creator, &client, "dgb");
+
+    let page1 = client.state_digest(&0, &20);
+    let page2 = client.state_digest(&0, &20);
+    assert_eq!(page1.page_hash, page2.page_hash);
+    assert_eq!(page1.encoding_version, STATE_DIGEST_ENCODING_VERSION);
+    assert_eq!(page1.total, 2);
+}
+
+#[test]
+fn state_digest_changes_when_state_changes() {
+    let (env, creator, client) = setup();
+    let id = register_default(&env, &creator, &client, "dgc");
+
+    let before = client.state_digest(&0, &20);
+    client.set_price(&id, &999i128);
+    let after = client.state_digest(&0, &20);
+    assert_ne!(before.page_hash, after.page_hash);
+}
+
+#[test]
+fn state_digest_paginates_with_next_cursor() {
+    let (env, creator, client) = setup();
+    for name in ["dgp0", "dgp1", "dgp2", "dgp3", "dgp4"] {
+        register_default(&env, &creator, &client, name);
+    }
+
+    let page = client.state_digest(&0, &2);
+    assert_eq!(page.total, 5);
+    assert_eq!(page.next_cursor, Some(2u32));
+
+    let page2 = client.state_digest(&2, &2);
+    assert_eq!(page2.next_cursor, Some(4u32));
+
+    let page3 = client.state_digest(&4, &2);
+    assert_eq!(page3.next_cursor, None);
+}
+
+#[test]
+fn state_digest_client_verification_roundtrip() {
+    // Demonstrates how a client verifies `page_hash` by reconstructing the
+    // documented preimage from `get`/`list` output and comparing sha256.
+    let (env, creator, client) = setup();
+    let id = register_default(&env, &creator, &client, "dgv");
+    let r = client.get(&id);
+
+    let page = client.state_digest(&0, &20);
+    assert_eq!(page.encoding_version, STATE_DIGEST_ENCODING_VERSION);
+
+    // Reconstruct the v1 preimage exactly as documented on `state_digest`.
+    let mut preimage = soroban_sdk::Bytes::from_slice(&env, b"mv-state-digest-v1");
+    preimage.extend_from_array(&1u32.to_be_bytes()); // total
+    preimage.extend_from_array(&0u32.to_be_bytes()); // start
+                                                     // Entry: id
+    let id_bytes = r.id.clone().to_val(); // placeholder; real encoding below
+    let _ = id_bytes;
+    let id_str = r.id.clone();
+    let mut id_buf = alloc::vec![0u8; id_str.len() as usize];
+    id_str.copy_into_slice(&mut id_buf);
+    preimage.extend_from_array(&(id_buf.len() as u32).to_be_bytes());
+    preimage.extend_from_slice(&id_buf);
+    // price
+    preimage.extend_from_array(&r.price.to_be_bytes());
+    // metadata
+    let mut meta_buf = alloc::vec![0u8; r.metadata.len() as usize];
+    r.metadata.copy_into_slice(&mut meta_buf);
+    preimage.extend_from_array(&(meta_buf.len() as u32).to_be_bytes());
+    preimage.extend_from_slice(&meta_buf);
+    // state, frozen, version, updated_at
+    preimage.extend_from_array(&(r.state as u32).to_be_bytes());
+    preimage.extend_from_array(&[r.frozen as u8]);
+    preimage.extend_from_array(&r.version.to_be_bytes());
+    preimage.extend_from_array(&r.updated_at.to_be_bytes());
+    // content_hash option
+    match &r.content_hash {
+        Some(hash) => {
+            preimage.extend_from_array(&[1u8]);
+            let mut hbuf = alloc::vec![0u8; hash.len() as usize];
+            hash.copy_into_slice(&mut hbuf);
+            preimage.extend_from_array(&(hbuf.len() as u32).to_be_bytes());
+            preimage.extend_from_slice(&hbuf);
+        }
+        None => preimage.extend_from_array(&[0u8]),
+    }
+
+    let recomputed = env.crypto().sha256(&preimage).to_array();
+    assert_eq!(
+        page.page_hash,
+        soroban_sdk::BytesN::from_array(&env, &recomputed),
+        "a client that reconstructs the documented v1 preimage must get the same page_hash"
+    );
+}
+
 // ─── Index repair (#428) ───────────────────────────────────────────────────
 
 #[test]
@@ -6434,6 +7483,52 @@ fn repair_index_rerunning_current_list_is_a_safe_noop() {
     let page = client.list(&0u32, &10u32);
     assert_eq!(page.get(0).unwrap().id, a);
     assert_eq!(page.get(1).unwrap().id, b);
+}
+
+#[test]
+fn repair_index_shrink_cleans_up_stale_slots() {
+    // When the new list is shorter than the old one, stale Index slots above
+    // the new length must be removed so the index is fully convergent: two
+    // calls to repair_index with the same list must produce identical state
+    // regardless of the prior count (#1011).
+    let (env, creator, _admin, client) = setup_with_admin();
+    let a = register_default(&env, &creator, &client, "rres5a");
+    let b = register_default(&env, &creator, &client, "rres5b");
+    let c = register_default(&env, &creator, &client, "rres5c");
+
+    // Shrink from 3 to 1.
+    client.repair_index(&Vec::from_array(&env, [a.clone()]));
+    assert_eq!(client.count(), 1);
+
+    // A second repair with the same list must yield the same count.
+    client.repair_index(&Vec::from_array(&env, [a.clone()]));
+    assert_eq!(client.count(), 1);
+
+    // Only `a` is reachable via list; `b` and `c` are still addressable by id.
+    let page = client.list(&0u32, &10u32);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page.get(0).unwrap().id, a);
+    assert!(client.exists(&b));
+    assert!(client.exists(&c));
+}
+
+#[test]
+fn repair_index_with_empty_list_is_a_silent_noop() {
+    // An empty ids list returns Ok(()) but does not modify the index or emit
+    // a reindex event — identical to repair_tag_index's empty-list behavior.
+    let (env, creator, _admin, client) = setup_with_admin();
+    let a = register_default(&env, &creator, &client, "rres6a");
+
+    // Record the count before.
+    let before_count = client.count();
+
+    client.repair_index(&Vec::new(&env));
+
+    // Count is unchanged, `a` is still listed.
+    assert_eq!(client.count(), before_count);
+    let page = client.list(&0u32, &10u32);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page.get(0).unwrap().id, a);
 }
 
 // ---------------------------------------------------------------------------
@@ -7493,6 +8588,154 @@ fn settle_payment_twice_fails() {
     assert_eq!(res, Err(Ok(Error::InvalidPaymentTransition)));
 }
 
+// ── has_purchased read (#1348) ───────────────────────────────────────────────
+
+/// An escrowed (pending) receipt does not count as a purchase.
+#[test]
+fn has_purchased_false_while_payment_escrowed() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "haspend01");
+    let buyer = Address::generate(&env);
+
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "haspendr1"),
+        &id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "haspendx1"),
+    );
+
+    assert!(!client.has_purchased(&buyer, &id));
+    // A wallet that never paid for this resource has not purchased it.
+    assert!(!client.has_purchased(&Address::generate(&env), &id));
+}
+
+/// A settled receipt counts as a purchase.
+#[test]
+fn has_purchased_true_after_settlement() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "hasset01");
+    let buyer = Address::generate(&env);
+
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "hassetr1"),
+        &id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "hassetx1"),
+    );
+    client.settle_payment(&settler, &String::from_str(&env, "hassetr1"));
+
+    assert!(client.has_purchased(&buyer, &id));
+}
+
+/// A fully refunded receipt no longer counts as a purchase.
+#[test]
+fn has_purchased_false_after_full_refund() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "hasref01");
+    let buyer = Address::generate(&env);
+    let receipt_id = String::from_str(&env, "hasrefr1");
+
+    client.record_payment(
+        &settler,
+        &receipt_id,
+        &id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "hasrefx1"),
+    );
+    client.settle_payment(&settler, &receipt_id);
+    assert!(client.has_purchased(&buyer, &id));
+
+    client.record_creator_refund(
+        &creator,
+        &String::from_str(&env, "hasrefu1"),
+        &receipt_id,
+        &buyer,
+        &100i128,
+        &String::from_str(&env, "hasrefx2"),
+    );
+
+    assert!(!client.has_purchased(&buyer, &id));
+}
+
+// ── resource_sales_count (#1350) ─────────────────────────────────────────────
+
+/// The counter starts at `0`, ignores escrowed receipts, and increments
+/// once per settlement. Unknown ids read as `0`.
+#[test]
+fn resource_sales_count_increments_on_settlement() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "salescnt1");
+    assert_eq!(client.resource_sales_count(&id), 0);
+    assert_eq!(
+        client.resource_sales_count(&String::from_str(&env, "salesnone")),
+        0
+    );
+
+    let first = String::from_str(&env, "salesrc01");
+    let second = String::from_str(&env, "salesrc02");
+    let payer = Address::generate(&env);
+
+    client.record_payment(
+        &settler,
+        &first,
+        &id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salestx01"),
+    );
+    assert_eq!(client.resource_sales_count(&id), 0);
+
+    client.settle_payment(&settler, &first);
+    assert_eq!(client.resource_sales_count(&id), 1);
+
+    client.record_payment(
+        &settler,
+        &second,
+        &id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salestx02"),
+    );
+    client.settle_payment(&settler, &second);
+    assert_eq!(client.resource_sales_count(&id), 2);
+}
+
+/// Refunds never decrement the counter: it measures gross settled sales.
+#[test]
+fn resource_sales_count_not_decremented_by_refund() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_default(&env, &creator, &client, "salesref1");
+    let payer = Address::generate(&env);
+    let receipt_id = String::from_str(&env, "salesrr01");
+
+    client.record_payment(
+        &settler,
+        &receipt_id,
+        &id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salesrx01"),
+    );
+    client.settle_payment(&settler, &receipt_id);
+    assert_eq!(client.resource_sales_count(&id), 1);
+
+    client.record_creator_refund(
+        &creator,
+        &String::from_str(&env, "salesru01"),
+        &receipt_id,
+        &payer,
+        &100i128,
+        &String::from_str(&env, "salesrx02"),
+    );
+
+    assert_eq!(client.resource_sales_count(&id), 1);
+}
+
 #[test]
 fn record_payment_duplicate_receipt_id_fails() {
     let (env, creator, _admin, settler, client) = setup_with_settler();
@@ -7549,9 +8792,10 @@ fn record_payment_emits_payment_event() {
 
     client.record_payment(&settler, &receipt_id, &id, &payer, &amount, &tx_hash);
 
-    // env.events().all() reflects the most recent invocation
+    // env.events().all() reflects the most recent invocation: `payment`
+    // followed by the `nomemo` provenance warning.
     let all = env.events().all();
-    assert_eq!(all.len(), 1, "exactly one event should be emitted");
+    assert_eq!(all.len(), 2, "payment + nomemo events should be emitted");
 
     let (_, topics, data) = all.get(0).unwrap();
     assert_eq!(
@@ -7806,7 +9050,7 @@ fn record_payment_settle_payment_anchor_end_to_end() {
     };
 
     let payment_events = env.events().all();
-    assert_eq!(payment_events.len(), 1);
+    assert_eq!(payment_events.len(), 2);
     let (payment_contract, payment_topics, payment_data) = payment_events.get(0).unwrap();
     assert_eq!(payment_contract, client.address);
     assert_eq!(payment_topics.len(), 2);
@@ -9507,14 +10751,14 @@ fn storage_key_variant(env: &Env, key: &DataKey) -> Symbol {
 /// Every `DataKey` variant, with the name and arity it must keep across
 /// upgrades. Adding a variant means adding a row here — the exhaustive match in
 /// `storage_key_migration_covers_every_variant` will not compile until you do.
-fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 37] {
-fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 31] {
+fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 49] {
     let id = String::from_str(env, "migkey");
     let who = Address::generate(env);
     [
         (DataKey::Resource(id.clone()), "Resource", 2),
         (DataKey::Count, "Count", 1),
         (DataKey::Index(0), "Index", 2),
+        (DataKey::IndexRepairProgress, "IndexRepairProgress", 1),
         (DataKey::Admin, "Admin", 1),
         (DataKey::PendingAdmin, "PendingAdmin", 1),
         (DataKey::CreatorTerms(who.clone()), "CreatorTerms", 2),
@@ -9534,6 +10778,34 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 31] {
             3,
         ),
         (
+            DataKey::PaymentReceiptIds(id.clone(), who.clone()),
+            "PaymentReceiptIds",
+            3,
+        ),
+        (DataKey::PaymentTxHash(id.clone()), "PaymentTxHash", 2),
+        (DataKey::PaymentRecipient(id.clone()), "PaymentRecipient", 2),
+        (DataKey::RefundReceipt(id.clone()), "RefundReceipt", 2),
+        (DataKey::RefundTxHash(id.clone()), "RefundTxHash", 2),
+        (DataKey::RefundDeadline(id.clone()), "RefundDeadline", 2),
+        (DataKey::RefundedAmount(id.clone()), "RefundedAmount", 2),
+        (DataKey::RefundWindow, "RefundWindow", 1),
+        (DataKey::CreatorEarnings(who.clone()), "CreatorEarnings", 2),
+        (DataKey::Lease(id.clone(), who.clone()), "Lease", 3),
+        (
+            DataKey::HolderLeaseIndex(who.clone()),
+            "HolderLeaseIndex",
+            2,
+        ),
+        (
+            DataKey::AnchorAttempts(id.clone(), who.clone()),
+            "AnchorAttempts",
+            3,
+        ),
+        (DataKey::RegistryTerms, "RegistryTerms", 1),
+        (DataKey::Paused, "Paused", 1),
+        (DataKey::PauseUntil, "PauseUntil", 1),
+        (DataKey::Settler(who.clone()), "Settler", 2),
+        (
             DataKey::PurchaseReceipt(id.clone(), who.clone()),
             "PurchaseReceipt",
             3,
@@ -9547,12 +10819,8 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 31] {
         (DataKey::FeeConfig, "FeeConfig", 1),
         (DataKey::Moderator(who.clone()), "Moderator", 2),
         (DataKey::DisputeFlag(id.clone()), "DisputeFlag", 2),
-        (DataKey::Paused, "Paused", 1),
-        (DataKey::PauseUntil, "PauseUntil", 1),
-        (DataKey::Settler(who.clone()), "Settler", 2),
         (DataKey::ListedCount, "ListedCount", 1),
         (DataKey::FlagReasonHash(id.clone()), "FlagReasonHash", 2),
-        (DataKey::PaymentTxHash(id.clone()), "PaymentTxHash", 2),
         (DataKey::AttestationHash(id.clone()), "AttestationHash", 2),
         (DataKey::PendingAdminExpiry, "PendingAdminExpiry", 1),
         (
@@ -9569,17 +10837,100 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 31] {
         ),
         (DataKey::MemoHash(id.clone()), "MemoHash", 2),
         (DataKey::FeeDestination, "FeeDestination", 1),
-        (DataKey::RefundReceipt(id.clone()), "RefundReceipt", 2),
-        (DataKey::RefundedAmount(id.clone()), "RefundedAmount", 2),
-        (DataKey::RefundTxHash(id.clone()), "RefundTxHash", 2),
-        (DataKey::RefundDeadline(id.clone()), "RefundDeadline", 2),
-        (DataKey::RefundWindow, "RefundWindow", 1),
-        (DataKey::PaymentRecipient(id.clone()), "PaymentRecipient", 2),
-        (DataKey::TopTags, "TopTags", 1),
-        (DataKey::TagCount(id), "TagCount", 2),
-        (DataKey::FlagModerator(id), "FlagModerator", 2),
-        (DataKey::CreatorEarnings(who.clone()), "CreatorEarnings", 2),
-        (DataKey::VerifierHistory(who.clone()), "VerifierHistory", 2),
+        (DataKey::MetadataPointers(id.clone()), "MetadataPointers", 2),
+        (DataKey::RecoveryAdmin, "RecoveryAdmin", 1),
+        (DataKey::Revision(id.clone()), "Revision", 2),
+    ]
+}
+
+/// Decompose a `DataKeyExt` storage key into the vec Soroban encodes it as.
+fn storage_key_parts_ext(env: &Env, key: &DataKeyExt) -> Vec<Val> {
+    let val: Val = key.into_val(env);
+    Vec::try_from_val(env, &val).expect("a #[contracttype] enum key encodes as a vec")
+}
+
+/// The variant name a `DataKeyExt` storage key is addressed by on the ledger.
+fn storage_key_variant_ext(env: &Env, key: &DataKeyExt) -> Symbol {
+    let parts = storage_key_parts_ext(env, key);
+    Symbol::try_from_val(env, &parts.get(0).expect("key has a discriminant"))
+        .expect("key discriminant is a symbol")
+}
+
+/// Every `DataKeyExt` variant, with the name and arity it must keep across
+/// upgrades. Adding a variant means adding a row here — the exhaustive match in
+/// `storage_key_migration_covers_every_ext_variant` will not compile until you do.
+fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32); 24] {
+    let id = String::from_str(env, "migkey");
+    let who = Address::generate(env);
+    [
+        (DataKeyExt::MaintenanceStatus, "MaintenanceStatus", 1),
+        (
+            DataKeyExt::RevocationReasonHash(id.clone()),
+            "RevocationReasonHash",
+            2,
+        ),
+        (DataKeyExt::AccruedFees, "AccruedFees", 1),
+        (
+            DataKeyExt::RoleHolders(RoleKind::Verifier),
+            "RoleHolders",
+            2,
+        ),
+        (DataKeyExt::PaymentPaused, "PaymentPaused", 1),
+        (DataKeyExt::PaymentPauseUntil, "PaymentPauseUntil", 1),
+        (
+            DataKeyExt::ActiveLeasePriceFloor,
+            "ActiveLeasePriceFloor",
+            1,
+        ),
+        (
+            DataKeyExt::VerifierKeyChangeCount,
+            "VerifierKeyChangeCount",
+            1,
+        ),
+        (DataKeyExt::VerifierKeyChange(0), "VerifierKeyChange", 2),
+        (
+            DataKeyExt::PendingVerifierRotation,
+            "PendingVerifierRotation",
+            1,
+        ),
+        (
+            DataKeyExt::VerifierHistory(who.clone()),
+            "VerifierHistory",
+            2,
+        ),
+        (DataKeyExt::PaymentMemo(id.clone()), "PaymentMemo", 2),
+        (
+            DataKeyExt::RefundReasonHash(id.clone()),
+            "RefundReasonHash",
+            2,
+        ),
+        (DataKeyExt::FlagDeadline(id.clone()), "FlagDeadline", 2),
+        (DataKeyExt::FlagResolutionWindow, "FlagResolutionWindow", 1),
+        (
+            DataKeyExt::ResourceHistory(id.clone()),
+            "ResourceHistory",
+            2,
+        ),
+        (DataKeyExt::FlagModerator(id.clone()), "FlagModerator", 2),
+        (
+            DataKeyExt::PaymentFullyRefunded(id.clone()),
+            "PaymentFullyRefunded",
+            2,
+        ),
+        (DataKeyExt::RoyaltyOptOut(id.clone()), "RoyaltyOptOut", 2),
+        (
+            DataKeyExt::MetadataSchemaId(id.clone()),
+            "MetadataSchemaId",
+            2,
+        ),
+        (DataKeyExt::TombstoneCount, "TombstoneCount", 1),
+        (DataKeyExt::Tombstone(0), "Tombstone", 2),
+        (
+            DataKeyExt::ResourceLeaseIndex(id.clone()),
+            "ResourceLeaseIndex",
+            2,
+        ),
+        (DataKeyExt::LeaseConfig, "LeaseConfig", 1),
     ]
 }
 
@@ -9602,27 +10953,24 @@ fn storage_key_variant_names_are_stable() {
 fn storage_key_arity_is_stable() {
     let env = Env::default();
     for (key, name, arity) in storage_key_wire_contract(&env).iter() {
+        let parts = storage_key_parts(&env, key);
         assert_eq!(
-            storage_key_parts(&env, key).len(),
+            parts.len(),
             *arity,
-            "DataKey::{name} must keep {arity} encoded element(s) (the discriminant \
-             plus its arguments). Adding or removing an argument re-points the \
-             variant at a different address and strands its existing entries."
+            "DataKey::{name} encodes with arity {arity}. Changing the arity of a \
+             storage key variant changes its on-chain address and strands every \
+             entry written under the old shape."
         );
     }
 }
 
-/// Compile-time tripwire: a new `DataKey` variant fails to match here, which
-/// forces whoever adds it to also add it to `storage_key_wire_contract` and to
-/// think about what the new key means for state already on-chain.
 #[test]
 fn storage_key_migration_covers_every_variant() {
     let env = Env::default();
     let contract = storage_key_wire_contract(&env);
     assert_eq!(
         contract.len(),
-        37,
-        31,
+        49,
         "storage_key_wire_contract must list every DataKey variant"
     );
 
@@ -9631,6 +10979,7 @@ fn storage_key_migration_covers_every_variant() {
             DataKey::Resource(_) => "Resource",
             DataKey::Count => "Count",
             DataKey::Index(_) => "Index",
+            DataKey::IndexRepairProgress => "IndexRepairProgress",
             DataKey::Admin => "Admin",
             DataKey::PendingAdmin => "PendingAdmin",
             DataKey::CreatorTerms(_) => "CreatorTerms",
@@ -9641,18 +10990,30 @@ fn storage_key_migration_covers_every_variant() {
             DataKey::NetworkId => "NetworkId",
             DataKey::PaymentReceipt(_) => "PaymentReceipt",
             DataKey::PaymentIndex(_, _) => "PaymentIndex",
+            DataKey::PaymentReceiptIds(_, _) => "PaymentReceiptIds",
+            DataKey::PaymentTxHash(_) => "PaymentTxHash",
+            DataKey::PaymentRecipient(_) => "PaymentRecipient",
+            DataKey::RefundReceipt(_) => "RefundReceipt",
+            DataKey::RefundTxHash(_) => "RefundTxHash",
+            DataKey::RefundDeadline(_) => "RefundDeadline",
+            DataKey::RefundedAmount(_) => "RefundedAmount",
+            DataKey::RefundWindow => "RefundWindow",
+            DataKey::CreatorEarnings(_) => "CreatorEarnings",
+            DataKey::Lease(_, _) => "Lease",
+            DataKey::HolderLeaseIndex(_) => "HolderLeaseIndex",
+            DataKey::AnchorAttempts(_, _) => "AnchorAttempts",
+            DataKey::RegistryTerms => "RegistryTerms",
+            DataKey::Paused => "Paused",
+            DataKey::PauseUntil => "PauseUntil",
+            DataKey::Settler(_) => "Settler",
             DataKey::PurchaseReceipt(_, _) => "PurchaseReceipt",
             DataKey::AnchorFailure(_, _) => "AnchorFailure",
             DataKey::TagIndex(_) => "TagIndex",
             DataKey::FeeConfig => "FeeConfig",
             DataKey::Moderator(_) => "Moderator",
             DataKey::DisputeFlag(_) => "DisputeFlag",
-            DataKey::Paused => "Paused",
-            DataKey::PauseUntil => "PauseUntil",
-            DataKey::Settler(_) => "Settler",
             DataKey::ListedCount => "ListedCount",
             DataKey::FlagReasonHash(_) => "FlagReasonHash",
-            DataKey::PaymentTxHash(_) => "PaymentTxHash",
             DataKey::AttestationHash(_) => "AttestationHash",
             DataKey::PendingAdminExpiry => "PendingAdminExpiry",
             DataKey::PendingAdminNominatedAt => "PendingAdminNominatedAt",
@@ -9661,21 +11022,78 @@ fn storage_key_migration_covers_every_variant() {
             DataKey::CreatorListedCount(_) => "CreatorListedCount",
             DataKey::MemoHash(_) => "MemoHash",
             DataKey::FeeDestination => "FeeDestination",
-            DataKey::RefundReceipt(_) => "RefundReceipt",
-            DataKey::RefundedAmount(_) => "RefundedAmount",
-            DataKey::RefundTxHash(_) => "RefundTxHash",
-            DataKey::RefundDeadline(_) => "RefundDeadline",
-            DataKey::RefundWindow => "RefundWindow",
-            DataKey::PaymentRecipient(_) => "PaymentRecipient",
-            DataKey::TopTags => "TopTags",
-            DataKey::TagCount(_) => "TagCount",
-            DataKey::FlagModerator(_) => "FlagModerator",
-            DataKey::CreatorEarnings(_) => "CreatorEarnings",
-            DataKey::VerifierHistory(_) => "VerifierHistory",
+            DataKey::MetadataPointers(_) => "MetadataPointers",
+            DataKey::RecoveryAdmin => "RecoveryAdmin",
+            DataKey::Revision(_) => "Revision",
         };
         assert_eq!(
             matched, *name,
             "storage_key_wire_contract lists {name} against the wrong variant"
+        );
+    }
+}
+
+#[test]
+fn storage_key_variant_names_are_stable_ext() {
+    let env = Env::default();
+    for (key, name, _) in storage_key_wire_contract_ext(&env).iter() {
+        assert_eq!(
+            storage_key_variant_ext(&env, key),
+            Symbol::new(&env, name),
+            "DataKeyExt::{name} is addressed on-chain by its variant name."
+        );
+    }
+}
+
+#[test]
+fn storage_key_arity_is_stable_ext() {
+    let env = Env::default();
+    for (key, name, arity) in storage_key_wire_contract_ext(&env).iter() {
+        let parts = storage_key_parts_ext(&env, key);
+        assert_eq!(parts.len(), *arity, "DataKeyExt::{name} arity changed");
+    }
+}
+
+#[test]
+fn storage_key_migration_covers_every_ext_variant() {
+    let env = Env::default();
+    let contract = storage_key_wire_contract_ext(&env);
+    assert_eq!(
+        contract.len(),
+        24,
+        "storage_key_wire_contract_ext must list every DataKeyExt variant"
+    );
+
+    for (key, name, _) in contract.iter() {
+        let matched = match key {
+            DataKeyExt::MaintenanceStatus => "MaintenanceStatus",
+            DataKeyExt::RevocationReasonHash(_) => "RevocationReasonHash",
+            DataKeyExt::AccruedFees => "AccruedFees",
+            DataKeyExt::RoleHolders(_) => "RoleHolders",
+            DataKeyExt::PaymentPaused => "PaymentPaused",
+            DataKeyExt::PaymentPauseUntil => "PaymentPauseUntil",
+            DataKeyExt::ActiveLeasePriceFloor => "ActiveLeasePriceFloor",
+            DataKeyExt::VerifierKeyChangeCount => "VerifierKeyChangeCount",
+            DataKeyExt::VerifierKeyChange(_) => "VerifierKeyChange",
+            DataKeyExt::PendingVerifierRotation => "PendingVerifierRotation",
+            DataKeyExt::VerifierHistory(_) => "VerifierHistory",
+            DataKeyExt::PaymentMemo(_) => "PaymentMemo",
+            DataKeyExt::RefundReasonHash(_) => "RefundReasonHash",
+            DataKeyExt::FlagDeadline(_) => "FlagDeadline",
+            DataKeyExt::FlagResolutionWindow => "FlagResolutionWindow",
+            DataKeyExt::ResourceHistory(_) => "ResourceHistory",
+            DataKeyExt::FlagModerator(_) => "FlagModerator",
+            DataKeyExt::PaymentFullyRefunded(_) => "PaymentFullyRefunded",
+            DataKeyExt::RoyaltyOptOut(_) => "RoyaltyOptOut",
+            DataKeyExt::MetadataSchemaId(_) => "MetadataSchemaId",
+            DataKeyExt::TombstoneCount => "TombstoneCount",
+            DataKeyExt::Tombstone(_) => "Tombstone",
+            DataKeyExt::ResourceLeaseIndex(_) => "ResourceLeaseIndex",
+            DataKeyExt::LeaseConfig => "LeaseConfig",
+        };
+        assert_eq!(
+            matched, *name,
+            "storage_key_wire_contract_ext lists {name} against the wrong variant"
         );
     }
 }
@@ -10180,6 +11598,11 @@ fn attempt_anchor_reports_duplicate_and_preserves_the_original() {
         original,
         "a rejected attempt must leave the canonical anchor untouched"
     );
+    assert_eq!(
+        client.try_get_anchor_failure(&id, &buyer),
+        Err(Ok(Error::NotFound))
+    );
+    assert_eq!(client.get_anchor_attempts(&id, &buyer).attempts, 0);
 }
 
 /// Every reason the reporting variant emits maps to the error the reverting
@@ -11217,13 +12640,468 @@ fn differently_cased_tags_indexed_under_same_normalized_tag() {
     assert_eq!(results.len(), 2);
 }
 
+// ── Issue #994: bounded holder lease listing ───────────────────────────────
+
+#[test]
+fn list_holder_leases_pages_deterministically_across_holders_and_resources() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let holder_a = Address::generate(&env);
+    let holder_b = Address::generate(&env);
+
+    let a1 = register_priced(&env, &creator, &client, "leasea01", 100);
+    let a2 = register_priced(&env, &creator, &client, "leasea02", 100);
+    let a3 = register_priced(&env, &creator, &client, "leasea03", 100);
+    let b1 = register_priced(&env, &creator, &client, "leaseb01", 100);
+
+    client.record_lease(
+        &settler,
+        &holder_a,
+        &a1,
+        &LeaseTier::Hour,
+        &100i128,
+        &String::from_str(&env, "leaseha1"),
+    );
+    client.record_lease(
+        &settler,
+        &holder_a,
+        &a2,
+        &LeaseTier::Hour,
+        &100i128,
+        &String::from_str(&env, "leaseha2"),
+    );
+    client.record_lease(
+        &settler,
+        &holder_a,
+        &a3,
+        &LeaseTier::Hour,
+        &100i128,
+        &String::from_str(&env, "leaseha3"),
+    );
+    client.record_lease(
+        &settler,
+        &holder_b,
+        &b1,
+        &LeaseTier::Hour,
+        &100i128,
+        &String::from_str(&env, "leasehb1"),
+    );
+
+    let page1 = client.list_holder_leases(&holder_a, &None::<u32>, &2u32);
+    assert_eq!(page1.items.len(), 2);
+    assert_eq!(page1.items.get(0).unwrap().resource_id, a1);
+    assert_eq!(page1.items.get(1).unwrap().resource_id, a2);
+    assert_eq!(page1.next_cursor, Some(2));
+
+    let page2 = client.list_holder_leases(&holder_a, &page1.next_cursor, &2u32);
+    assert_eq!(page2.items.len(), 1);
+    assert_eq!(page2.items.get(0).unwrap().resource_id, a3);
+    assert_eq!(page2.next_cursor, None);
+
+    let other = client.list_holder_leases(&holder_b, &None::<u32>, &20u32);
+    assert_eq!(other.items.len(), 1);
+    assert_eq!(other.items.get(0).unwrap().resource_id, b1);
+    assert_eq!(other.next_cursor, None);
+
+    let unknown = client.list_holder_leases(&Address::generate(&env), &None::<u32>, &20u32);
+    assert_eq!(unknown.items.len(), 0);
+    assert_eq!(unknown.next_cursor, None);
+}
+
+#[test]
+fn list_holder_leases_clamps_limit_and_skips_non_active_records() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let holder = Address::generate(&env);
+
+    // 21 active leases for one holder: an oversized limit must still be
+    // capped at LIST_PAGE_CAP and leave a next cursor.
+    for index in 0..21 {
+        let id = format!("lease{:02}", index);
+        let resource = register_priced(&env, &creator, &client, &id, 100);
+        let tx = format!("leasetx{:02}", index);
+        client.record_lease(
+            &settler,
+            &holder,
+            &resource,
+            &LeaseTier::Hour,
+            &100i128,
+            &String::from_str(&env, &tx),
+        );
+    }
+    let capped = client.list_holder_leases(&holder, &None::<u32>, &u32::MAX);
+    assert_eq!(capped.items.len(), LIST_PAGE_CAP);
+    assert_eq!(capped.next_cursor, Some(LIST_PAGE_CAP));
+
+    let tail = client.list_holder_leases(&holder, &capped.next_cursor, &20u32);
+    assert_eq!(tail.items.len(), 1);
+    assert_eq!(tail.next_cursor, None);
+
+    // Pending, revoked, and expired records are skipped with the same
+    // predicate as lease_is_active, while the cursor still advances.
+    let pending_id = register_priced(&env, &creator, &client, "leasepend", 100);
+    client.buy_lease(
+        &holder,
+        &pending_id,
+        &LeaseTier::Hour,
+        &100i128,
+        &String::from_str(&env, "leasependtx"),
+    );
+    let revoked_id = register_priced(&env, &creator, &client, "leaservok", 100);
+    client.record_lease(
+        &settler,
+        &holder,
+        &revoked_id,
+        &LeaseTier::Hour,
+        &100i128,
+        &String::from_str(&env, "leaservoktx"),
+    );
+    client.revoke_lease(&revoked_id, &holder);
+    let expired_id = register_priced(&env, &creator, &client, "leaseexpr", 100);
+    client.record_lease(
+        &settler,
+        &holder,
+        &expired_id,
+        &LeaseTier::Hour,
+        &100i128,
+        &String::from_str(&env, "leaseexprtx"),
+    );
+    env.ledger().set_sequence_number(LEASE_HOUR_LEDGERS + 1);
+
+    // Re-record the 21 leases at the new ledger so they are active again;
+    // their original entries have expired and are replaced in place.
+    for index in 0..21 {
+        let id = format!("lease{:02}", index);
+        let tx = format!("leasernew{:02}", index);
+        client.record_lease(
+            &settler,
+            &holder,
+            &String::from_str(&env, &id),
+            &LeaseTier::Hour,
+            &100i128,
+            &String::from_str(&env, &tx),
+        );
+    }
+
+    let filtered = client.list_holder_leases(&holder, &None::<u32>, &LIST_PAGE_CAP);
+    assert_eq!(filtered.items.len(), LIST_PAGE_CAP);
+    for lease in filtered.items.iter() {
+        assert!(client.lease_is_active(&lease.resource_id, &holder));
+    }
+
+    let remainder = client.list_holder_leases(&holder, &filtered.next_cursor, &LIST_PAGE_CAP);
+    assert_eq!(remainder.items.len(), 1);
+    assert_eq!(remainder.next_cursor, None);
+    assert!(!client.lease_is_active(&pending_id, &holder));
+    assert!(!client.lease_is_active(&revoked_id, &holder));
+    assert!(!client.lease_is_active(&expired_id, &holder));
+}
+
+#[test]
+fn batch_lease_statuses_preserve_order_and_use_the_current_ledger() {
+    let (env, creator, _, settler, client) = setup_with_settler();
+    let holder = Address::generate(&env);
+    let id = register_priced(&env, &creator, &client, "batchlease", 100);
+    let ids = Vec::from_array(
+        &env,
+        [id.clone(), String::from_str(&env, "missing"), id.clone()],
+    );
+    let tx = String::from_str(&env, "lease-payment");
+
+    let lease = client.buy_lease(&holder, &id, &LeaseTier::Hour, &100, &tx);
+    assert_eq!(
+        client.get_lease_statuses(&holder, &ids).get(0),
+        Some(LeaseStatus::Pending)
+    );
+    client.settle_lease(&settler, &id, &holder);
+    assert_eq!(
+        client.get_lease_statuses(&holder, &ids),
+        Vec::from_array(
+            &env,
+            [
+                LeaseStatus::Active,
+                LeaseStatus::Missing,
+                LeaseStatus::Active
+            ]
+        )
+    );
+    assert_eq!(
+        client
+            .get_lease_statuses(&Address::generate(&env), &ids)
+            .get(0),
+        Some(LeaseStatus::Missing)
+    );
+    env.ledger().set_sequence_number(lease.expiry_ledger);
+    assert_eq!(
+        client.get_lease_statuses(&holder, &ids).get(0),
+        Some(LeaseStatus::Expired)
+    );
+    client.revoke_lease(&id, &holder);
+    assert_eq!(
+        client.get_lease_statuses(&holder, &ids).get(0),
+        Some(LeaseStatus::Revoked)
+    );
+
+    let malformed = Vec::from_array(&env, [id.clone(), String::from_str(&env, "bad-id")]);
+    assert_eq!(
+        client.try_get_lease_statuses(&holder, &malformed),
+        Err(Ok(Error::InvalidResourceId))
+    );
+    let mut batch = Vec::new(&env);
+    assert!(client.get_lease_statuses(&holder, &batch).is_empty());
+    for _ in 0..MAX_BATCH_LEASE_STATUSES {
+        batch.push_back(id.clone());
+    }
+    assert_eq!(
+        client.get_lease_statuses(&holder, &batch).len(),
+        MAX_BATCH_LEASE_STATUSES
+    );
+    batch.push_back(id);
+    assert_eq!(
+        client.try_get_lease_statuses(&holder, &batch),
+        Err(Ok(Error::BatchTooLarge))
+    );
+}
+
+#[test]
+fn receipt_hash_index_follows_the_canonical_anchor_after_cleanup() {
+    let (env, creator, admin, client) = setup_with_admin();
+    let verifier = Address::generate(&env);
+    client.add_verifier(&verifier);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+    let id = register_priced(&env, &creator, &client, "receiptidx", 100);
+    let old = String::from_str(&env, "old-hash");
+    let new = String::from_str(&env, "new-hash");
+    client.anchor_purchase_receipt(&verifier, &id, &first, &old);
+    client.override_purchase_receipt_anchor(&admin, &id, &first, &new);
+
+    // Model a legacy reverse entry left behind after replacing the first receipt.
+    env.as_contract(&client.address, || {
+        env.storage().persistent().set(
+            &VaultRegistry::anchor_hash_key(&old),
+            &(id.clone(), first.clone()),
+        );
+    });
+    client.anchor_purchase_receipt(&verifier, &id, &second, &old);
+    assert_eq!(client.get_purchase_receipt(&id, &first).receipt_hash, new);
+    assert_eq!(client.get_purchase_receipt(&id, &second).receipt_hash, old);
+    assert_eq!(
+        client.try_override_purchase_receipt_anchor(&admin, &id, &first, &old),
+        Err(Ok(Error::DuplicateReceipt))
+    );
+}
+
+#[test]
+fn get_many_validates_all_ids_before_bumping_ttl() {
+    let (env, creator, client) = setup();
+    let id = register_default(&env, &creator, &client, "manyvld");
+    let contract = client.address.clone();
+    let ttl_before = resource_storage_ttl(&env, &contract, &id);
+    let events_before = env.events().all().len();
+    let ids = Vec::from_array(&env, [id.clone(), String::from_str(&env, "bad!")]);
+
+    assert_eq!(client.try_get_many(&ids), Err(Ok(Error::InvalidResourceId)));
+    assert_eq!(resource_storage_ttl(&env, &contract, &id), ttl_before);
+    assert_eq!(env.events().all().len(), events_before);
+}
+
+#[test]
+fn creator_resource_state_count_tracks_lifecycle() {
+    let (env, creator, admin, client) = setup_with_admin();
+    let frozen = register_default(&env, &creator, &client, "sttfrz");
+    let delisted = register_default(&env, &creator, &client, "sttdel");
+    let tombstoned = register_default(&env, &creator, &client, "stttmb");
+    let _listed = register_default(&env, &creator, &client, "sttlst");
+
+    client.freeze_resource(&frozen);
+    client.delist(&delisted);
+    client.tombstone_resource(&tombstoned, &admin);
+
+    assert_eq!(
+        client.creator_resource_state_count(&creator, &ResourceState::Frozen),
+        1
+    );
+    assert_eq!(
+        client.creator_resource_state_count(&creator, &ResourceState::Delisted),
+        1
+    );
+    // Tombstoning removes the resource from the creator index, so the
+    // index walk cannot see it and the Tombstoned count stays 0.
+    assert_eq!(
+        client.creator_resource_state_count(&creator, &ResourceState::Tombstoned),
+        0
+    );
+    assert_eq!(
+        client.creator_resource_state_count(&creator, &ResourceState::Listed),
+        1
+    );
+    assert_eq!(
+        client.creator_resource_state_count(&creator, &ResourceState::Disputed),
+        0
+    );
+    assert_eq!(
+        client.creator_resource_state_count(&Address::generate(&env), &ResourceState::Listed),
+        0
+    );
+}
+
+#[test]
+fn payment_receipt_page_filters_by_buyer_and_resource_and_paginates() {
+    let (env, creator, _admin, settler, client) = setup_with_settler();
+    let id = register_priced(&env, &creator, &client, "pageid1", 1_000_000);
+    let other_id = register_priced(&env, &creator, &client, "pageid2", 1_000_000);
+    let buyer = Address::generate(&env);
+    let other_buyer = Address::generate(&env);
+    let amount = 1_000_000i128;
+
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "page1"),
+        &id,
+        &buyer,
+        &amount,
+        &String::from_str(&env, "pagetx1"),
+    );
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "page2"),
+        &id,
+        &buyer,
+        &amount,
+        &String::from_str(&env, "pagetx2"),
+    );
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "pageother"),
+        &id,
+        &other_buyer,
+        &amount,
+        &String::from_str(&env, "pagetx3"),
+    );
+    client.record_payment(
+        &settler,
+        &String::from_str(&env, "pageres"),
+        &other_id,
+        &buyer,
+        &amount,
+        &String::from_str(&env, "pagetx4"),
+    );
+
+    let first = client.payment_receipt_page(&id, &buyer, &0, &1);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(
+        first.items.get(0).unwrap().receipt_id,
+        String::from_str(&env, "page1")
+    );
+    assert_eq!(first.next_cursor, Some(1));
+
+    let second = client.payment_receipt_page(&id, &buyer, &1, &20);
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(
+        second.items.get(0).unwrap().receipt_id,
+        String::from_str(&env, "page2")
+    );
+    assert_eq!(second.next_cursor, None);
+
+    assert_eq!(
+        client
+            .payment_receipt_page(&id, &other_buyer, &0, &20)
+            .items
+            .len(),
+        1
+    );
+    assert_eq!(
+        client
+            .payment_receipt_page(&other_id, &buyer, &0, &20)
+            .items
+            .len(),
+        1
+    );
+    assert_eq!(
+        client.payment_receipt_page(&id, &buyer, &0, &0).items.len(),
+        0
+    );
+}
+
+#[test]
+fn revoked_lease_stays_inactive_through_resource_lifecycle() {
+    let (env, creator, admin, settler, client) = setup_with_settler();
+    let id = register_priced(&env, &creator, &client, "leaselcy", 1_000_000);
+    let holder = Address::generate(&env);
+    let amount = client.lease_price(&id, &LeaseTier::Hour);
+
+    client.buy_lease(
+        &holder,
+        &id,
+        &LeaseTier::Hour,
+        &amount,
+        &String::from_str(&env, "leasetx1"),
+    );
+    client.settle_lease(&settler, &id, &holder);
+    client.revoke_lease(&id, &holder);
+    assert_eq!(client.get_lease(&id, &holder).state, LeaseState::Revoked);
+    assert!(!client.lease_is_active(&id, &holder));
+
+    client.freeze_resource(&id);
+    client.reactivate_resource(&id);
+    assert_eq!(client.get_lease(&id, &holder).state, LeaseState::Revoked);
+    assert!(!client.lease_is_active(&id, &holder));
+
+    client.delist(&id);
+    client.reactivate_resource(&id);
+    assert_eq!(client.get_lease(&id, &holder).state, LeaseState::Revoked);
+    assert!(!client.lease_is_active(&id, &holder));
+
+    client.open_dispute(&id, &admin);
+    client.resolve_dispute(&id, &admin, &ResourceState::Frozen);
+    client.reactivate_resource(&id);
+    assert_eq!(client.get_lease(&id, &holder).state, LeaseState::Revoked);
+    assert!(!client.lease_is_active(&id, &holder));
+
+    assert_eq!(
+        client.try_settle_lease(&settler, &id, &holder),
+        Err(Ok(Error::InvalidPaymentTransition))
+    );
+    assert_eq!(
+        client.try_extend_lease(
+            &holder,
+            &id,
+            &LeaseTier::Hour,
+            &amount,
+            &String::from_str(&env, "leasetx2")
+        ),
+        Err(Ok(Error::InvalidPaymentTransition))
+    );
+
+    client.tombstone_resource(&id, &admin);
+    assert_eq!(client.get_lease(&id, &holder).state, LeaseState::Revoked);
+    assert!(!client.lease_is_active(&id, &holder));
+}
+
 include!("test/lifecycle_events.rs");
 include!("test/storage_footprint.rs");
 
 include!("test/auth_fixtures.rs");
 include!("test/tombstone_read.rs");
+include!("test/listed_count_matrix.rs");
 include!("test/creator_listed_count.rs");
+include!("test/creator_index_transfer.rs");
 include!("test/memo_hash.rs");
 include!("test/flag_details.rs");
 include!("test/payment_idempotency.rs");
+include!("test/payment_pause_scope.rs");
+include!("test/simulation_mutation_validation.rs");
 include!("test/stellar_wave_804_805_806_808.rs");
+include!("test/stellar_wave_970_971_975_976.rs");
+include!("test/stellar_wave_981_982_983_984.rs");
+include!("test/stellar_wave_977_978_979_980.rs");
+include!("test/creator_page_filtered.rs");
+include!("test/tag_prefix_search.rs");
+include!("test/verifier_key_history.rs");
+include!("test/verifier_rotation_two_step.rs");
+include!("test/event_indexing_guide.rs");
+include!("test/registry_migration_compatibility.rs");
+include!("test/pause_scope_matrix.rs");
+include!("test/fee_split_preview.rs");
+include!("test/payment_refund_royalty_987_988_993.rs");
+include!("test/stellar_wave_1168_1169_1170_1177.rs");
+include!("test/stellar_wave_1351_1352_1354.rs");

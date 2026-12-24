@@ -1,6 +1,7 @@
 /// <reference path="../types/freighter.d.ts" />
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { prepareRegisterTx, submitRegisterTx, RegistrationError } from "../api/resources.js";
+import { useFocusTrap } from "../hooks/useFocusTrap.js";
 
 interface RegisterModalProps {
   resourceId: string;
@@ -19,6 +20,8 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
   const [txHash, setTxHash] = useState<string>("");
   const [unsignedXdr, setUnsignedXdr] = useState<string>("");
   const [networkPassphrase, setNetworkPassphrase] = useState<string>("");
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef);
 
   React.useEffect(() => {
     prepareTransaction();
@@ -78,10 +81,19 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 dark:bg-black/70">
-      <div className="w-full max-w-md rounded-lg bg-white dark:bg-gray-800 p-6 shadow-xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="register-modal-title"
+        tabIndex={-1}
+        className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl outline-none"
+      >
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Register on Blockchain</h2>
+          <h2 id="register-modal-title" className="text-lg font-semibold text-gray-900">
+            Register on Blockchain
+          </h2>
           <button
             onClick={onClose}
             className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:text-gray-400 dark:text-gray-500"

@@ -19,6 +19,7 @@ export const openApiSpec = {
     { name: "Resources", description: "Resource publishing, browsing, and access" },
     { name: "Registry", description: "On-chain Soroban vault-registry" },
     { name: "Verify", description: "AI content originality verification (x402 paywalled)" },
+    { name: "Tags", description: "Popular resource tags" },
   ],
   components: {
     securitySchemes: {
@@ -447,6 +448,46 @@ export const openApiSpec = {
                 },
               },
             },
+          },
+        },
+      },
+    },
+
+    "/tags/top": {
+      get: {
+        tags: ["Tags"],
+        summary: "Most used tags across listed resources",
+        operationId: "getTopTags",
+        parameters: [
+          {
+            name: "limit",
+            in: "query",
+            required: false,
+            schema: { type: "integer", minimum: 1, maximum: 50, default: 10 },
+            description: "Maximum number of tags to return (capped at 50)",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Top tags sorted by count descending",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      tag: { type: "string" },
+                      count: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid limit",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
           },
         },
       },

@@ -12,6 +12,7 @@
  * report is always safe to show in issue-driven contributor work.
  */
 
+import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import {
   networks as registryNetworks,
   normalizeX402Network,
@@ -20,6 +21,17 @@ import {
   validateNetworkConfig,
 } from "@mindvault/registry-client";
 import { isExplicitMainnetDenial, unsafeMainnetAllow } from "./mainnetGuardrails.js";
+import {
+  effectiveRequestDeadline,
+  parseToolTimeouts,
+  parseTransportTimeoutMax,
+  resolveTransportTimeoutMax,
+  TOOL_TIMEOUTS_ENV_VAR,
+  TRANSPORT_TIMEOUT_MAX_ENV_VAR,
+} from "./toolTimeoutOverrides.js";
+
+import { RETRY_BUDGET_ENV, retryBudgetFromEnv } from "./retry.js";
+import { UPSTREAM_CONCURRENCY_ENV, upstreamConcurrencyFromEnv } from "./upstreamConcurrency.js";
 
 export type DiagnosticSeverity = "error" | "warning";
 
@@ -36,15 +48,29 @@ export interface StartupDiagnostic {
 /** Values accepted (case-insensitively) as booleans for MINDVAULT_METRICS. */
 const BOOLEAN_VALUES = new Set(["1", "0", "true", "false", "yes", "no", "on", "off"]);
 
+/**
+ * Optional startup pin for the MCP protocol version (#1202).
+ *
+ * The SDK negotiates a version from the client's initialize request. An
+ * operator can pin that version here — useful for reproducing a client
+ * compatibility report — and an unsupported pin must stop startup instead of
+ * silently negotiating something else.
+ */
+export const MCP_PROTOCOL_VERSION_ENV = "MINDVAULT_MCP_PROTOCOL_VERSION";
+
 /** Stellar secret keys: 'S' + 55 base32 chars. Redacted so they never leak. */
 const STELLAR_SECRET_KEY = /\bS[A-Z2-7]{55}\b/g;
 
+/** URL userinfo (`scheme://user:pass@host` → `scheme://host`), e.g. proxy creds. */
+const URL_USERINFO = /(\b[a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/gi;
+
 /**
  * Mask anything that looks like a secret in free text. Currently Stellar secret
- * keys; kept as a single helper so every message passes through one redactor.
+ * keys and URL userinfo (proxy credentials); kept as a single helper so every
+ * message passes through one redactor.
  */
 export function redactSecrets(text: string): string {
-  return text.replace(STELLAR_SECRET_KEY, "S***REDACTED***");
+  return text.replace(URL_USERINFO, "$1").replace(STELLAR_SECRET_KEY, "S***REDACTED***");
 }
 
 /** True when a string parses as an absolute http(s) URL. */
@@ -52,6 +78,34 @@ function isHttpUrl(value: string): boolean {
   try {
     const url = new URL(value);
     return url.protocol === "http:" || url.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when the URL string parses but has an unsupported scheme (not http/https).
+ * Distinguishes "wrong scheme" from "completely unparseable", so the diagnostic
+ * message can be more specific.
+ */
+function hasUnsupportedScheme(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol !== "http:" && url.protocol !== "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when the URL contains embedded userinfo (user:pass@ or user@).
+ * Returns false for unparseable strings — those are caught by the scheme/format
+ * checks above.
+ */
+function hasEmbeddedCredentials(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.username !== "" || url.password !== "";
   } catch {
     return false;
   }
@@ -71,6 +125,34 @@ export function collectStartupDiagnostics(
   hasGlobalFetch: boolean = typeof fetch === "function",
 ): StartupDiagnostic[] {
   const diagnostics: StartupDiagnostic[] = [];
+
+  for (const [variable, resolve] of [
+    [UPSTREAM_CONCURRENCY_ENV, upstreamConcurrencyFromEnv],
+    [RETRY_BUDGET_ENV, retryBudgetFromEnv],
+  ] as const) {
+    try {
+      resolve(env);
+    } catch (error) {
+      diagnostics.push({ variable, severity: "error", message: (error as Error).message });
+    }
+  }
+
+  // An explicit protocol pin must be one of the versions the installed MCP SDK
+  // can negotiate (#1202). Otherwise the server would start with a
+  // configuration that cannot be honoured, leaving the client to fail deep in
+  // the initialize handshake. Unset/blank means "negotiate normally".
+  const protocolVersion = env[MCP_PROTOCOL_VERSION_ENV];
+  if (typeof protocolVersion === "string" && protocolVersion.trim() !== "") {
+    const version = protocolVersion.trim();
+    if (!SUPPORTED_PROTOCOL_VERSIONS.includes(version)) {
+      diagnostics.push({
+        variable: MCP_PROTOCOL_VERSION_ENV,
+        severity: "error",
+        message: `Unsupported MCP protocol version ${JSON.stringify(version)}.`,
+        expected: `one of ${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}`,
+      });
+    }
+  }
 
   // Every outbound call (MindVault API, Horizon, Soroban RPC, x402 payments)
   // goes through the global `fetch`. Node <20, or an unusual runtime that never
@@ -109,9 +191,14 @@ export function collectStartupDiagnostics(
     stellarNetwork,
     x402Network: normalizeX402Network(env.NETWORK ?? preset.x402Network),
     // Let the URL validation below report malformed overrides directly instead
-    // of also producing a misleading network-mismatch diagnostic.
-    sorobanRpcUrl: isHttpUrl(sorobanRpcUrl) ? sorobanRpcUrl : preset.sorobanRpcUrl,
-    horizonUrl: isHttpUrl(horizonUrl) ? horizonUrl : preset.horizonUrl,
+    // of also producing a misleading network-mismatch diagnostic. Skip URLs
+    // with unsupported schemes or embedded credentials — both are caught below.
+    sorobanRpcUrl:
+      isHttpUrl(sorobanRpcUrl) && !hasEmbeddedCredentials(sorobanRpcUrl)
+        ? sorobanRpcUrl
+        : preset.sorobanRpcUrl,
+    horizonUrl:
+      isHttpUrl(horizonUrl) && !hasEmbeddedCredentials(horizonUrl) ? horizonUrl : preset.horizonUrl,
     usdcSacContractId: env.USDC_CONTRACT_ID ?? preset.usdcSacContractId,
     registryContractId:
       env.VAULT_REGISTRY_CONTRACT_ID ?? preset.defaultRegistryContractId ?? undefined,
@@ -145,7 +232,13 @@ export function collectStartupDiagnostics(
     });
   }
 
-  // URL-shaped variables must be absolute http(s) URLs when set.
+  // URL-shaped variables must be absolute http(s) URLs when set, with no
+  // embedded credentials (user:pass@host). Three distinct failure modes:
+  //   1. Completely unparseable — "not a valid URL"
+  //   2. Parseable but wrong scheme (ws://, ftp://, etc.) — "unsupported scheme"
+  //   3. Parseable http(s) but with userinfo — "embedded credentials"
+  // Credentials are stripped from every message before it is emitted so that a
+  // diagnostic report is always safe to share.
   for (const variable of [
     "MINDVAULT_URL",
     "SPONSORED_ACCOUNT_URL",
@@ -153,13 +246,94 @@ export function collectStartupDiagnostics(
     "SOROBAN_RPC_URL",
   ] as const) {
     const value = env[variable];
-    if (typeof value === "string" && value.trim() && !isHttpUrl(value)) {
+    if (typeof value !== "string" || !value.trim()) continue;
+
+    if (!isHttpUrl(value)) {
+      if (hasUnsupportedScheme(value)) {
+        // Parseable URL but not http/https — name the actual scheme so the
+        // operator knows what to change.
+        let scheme = "unknown";
+        try {
+          scheme = new URL(value).protocol.replace(/:$/, "");
+        } catch {
+          // ignore
+        }
+        diagnostics.push({
+          variable,
+          severity: "error",
+          message: `Unsupported URL scheme "${scheme}://": only http and https are accepted.`,
+          expected: "an absolute http(s) URL (e.g. https://mindvault.example.com)",
+        });
+      } else {
+        diagnostics.push({
+          variable,
+          severity: "error",
+          message: `Not a valid URL: ${JSON.stringify(redactSecrets(value))}.`,
+          expected: "an absolute http(s) URL (e.g. https://mindvault.example.com)",
+        });
+      }
+    } else if (hasEmbeddedCredentials(value)) {
+      // Valid http(s) URL but with embedded user:pass — flag without echoing
+      // the credentials. The redacted form shows the host but drops the creds.
       diagnostics.push({
         variable,
         severity: "error",
-        message: `Not a valid URL: ${JSON.stringify(redactSecrets(value))}.`,
-        expected: "an absolute http(s) URL (e.g. https://mindvault.example.com)",
+        message: `URL must not contain embedded credentials (user:pass@host). Use environment variables or a secrets manager instead. Configured URL: ${redactSecrets(value)}`,
+        expected: "an http(s) URL without embedded credentials (e.g. https://rpc.example.com)",
       });
+    }
+  }
+
+  // Retention settings (#1044) must be positive integers no smaller than
+  // their documented minimums when set. Unset is a deliberate no-op — the
+  // retention module falls back to its safe defaults — so only a
+  // present-but-invalid value (non-numeric, fractional, or below the floor)
+  // is surfaced. A value exactly at its minimum is valid. Names and floors
+  // mirror RETENTION_ENV_VARS / MIN_* in retention.ts.
+  const retentionValidations: Array<{
+    variable: string;
+    min: number;
+    expected: string;
+  }> = [
+    {
+      variable: "MINDVAULT_STATE_BACKUP_MAX_AGE_DAYS",
+      min: 1,
+      expected: "a positive integer (minimum 1 day)",
+    },
+    {
+      variable: "MINDVAULT_STATE_BACKUP_MAX_FILES",
+      min: 1,
+      expected: "a positive integer (minimum 1 file)",
+    },
+    {
+      variable: "MINDVAULT_STATE_BACKUP_MAX_BYTES",
+      min: 10240,
+      expected: "a positive integer (minimum 10240 bytes)",
+    },
+    {
+      variable: "MINDVAULT_AUDIT_LOG_MAX_AGE_DAYS",
+      min: 1,
+      expected: "a positive integer (minimum 1 day)",
+    },
+    {
+      variable: "MINDVAULT_RECEIPT_RETENTION_DAYS",
+      min: 1,
+      expected: "a positive integer (minimum 1 day)",
+    },
+  ];
+  for (const { variable, min, expected } of retentionValidations) {
+    const value = env[variable];
+    if (typeof value === "string" && value.trim() !== "") {
+      const trimmed = value.trim();
+      const parsed = Number(trimmed);
+      if (!/^\d+$/.test(trimmed) || !Number.isFinite(parsed) || parsed < min) {
+        diagnostics.push({
+          variable,
+          severity: "error",
+          message: `Not a valid retention limit: ${JSON.stringify(redactSecrets(trimmed))}.`,
+          expected,
+        });
+      }
     }
   }
 

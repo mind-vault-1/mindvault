@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useTransferOwnership } from "../hooks/useTransferOwnership.js";
+import { useFocusTrap } from "../hooks/useFocusTrap.js";
 
 interface Props {
   resourceId: string;
@@ -23,6 +24,8 @@ export function TransferOwnershipModal({ resourceId, apiKey, onClose, onConfirme
     resourceId,
     apiKey,
   );
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef);
 
   const busy = ["preparing", "signing", "submitting"].includes(status);
 
@@ -36,9 +39,18 @@ export function TransferOwnershipModal({ resourceId, apiKey, onClose, onConfirme
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 dark:bg-black/70">
-      <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-gray-800 p-6 shadow-xl">
-        <h2 className="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">Transfer Ownership</h2>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="transfer-ownership-title"
+        tabIndex={-1}
+        className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl outline-none"
+      >
+        <h2 id="transfer-ownership-title" className="mb-4 text-lg font-semibold text-gray-900">
+          Transfer Ownership
+        </h2>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>

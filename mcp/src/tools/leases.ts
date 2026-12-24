@@ -10,15 +10,16 @@
  *      `Pending` until a settler confirms the transfer with `settle_lease`.
  *
  * `mindvault_lease_status` reads `get_lease` / `lease_is_active` so an agent
- * can check its window before re-buying. Both tools honour mock mode.
+ * can check its window before re-buying. The contract's holder-only
+ * `renew_lease` requires the exact current tier price, adds the tier duration
+ * to the existing expiry, and emits `leasernew`. It remains renewable while
+ * `now < expiry_ledger`; at the exact expiry ledger it rejects and publishes
+ * no renewal event. Status reflects the updated expiry without a client change.
+ * Both tools honour mock mode.
  */
 
-import {
-  createRegistryClient,
-  Errors as RegistryErrors,
-  LeaseTier,
-  type Lease,
-} from "@mindvault/registry-client";
+import { createLimitedRegistryClient } from "../upstreamStellar.js";
+import { Errors as RegistryErrors, LeaseTier, type Lease } from "@mindvault/registry-client";
 import {
   _isMock,
   NETWORK,
@@ -36,6 +37,7 @@ import { explorerTxUrl } from "../stellarExplorer.js";
 import { stroopsToUsdc } from "../usdcAmount.js";
 import { transferUsdc, UsdcTransferError } from "../usdcTransfer.js";
 import { mockBuyLease, mockLeaseStatus } from "../mock.js";
+import { txPhaseFields } from "../txPhases.js";
 
 export const LEASE_TIER_NAMES = ["hour", "day", "week"] as const;
 export type LeaseTierName = (typeof LEASE_TIER_NAMES)[number];
@@ -92,7 +94,7 @@ export function leaseView(lease: Lease): LeaseView {
 }
 
 function registryClient(publicKey?: string) {
-  return createRegistryClient({
+  return createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -283,6 +285,7 @@ export async function buyLease(
   return JSON.stringify(
     {
       status: "success",
+      ...txPhaseFields("settled"),
       ...intent,
       paymentTxHash: payment.txHash,
       paymentExplorerUrl: explorerTxUrl(payment.txHash),

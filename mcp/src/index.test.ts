@@ -1,6 +1,15 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
 
 const getAttestationHashMock = vi.hoisted(() => vi.fn());
+
+vi.mock("os", async (importOriginal) => {
+  const os = await importOriginal<typeof import("os")>();
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const home = mkdtempSync(join(os.tmpdir(), "mindvault-index-test-"));
+  afterAll(() => rmSync(home, { recursive: true, force: true }));
+  return { ...os, homedir: () => home };
+});
 
 vi.mock("@modelcontextprotocol/sdk/server/index.js", () => ({
   Server: class MockServer {
@@ -64,6 +73,7 @@ import {
   buy,
   registerOnchain,
   walletInfo,
+  walletAllowance,
   useProfile,
   switchNetworkProfile,
   listProfiles,
@@ -77,28 +87,24 @@ import {
   setListed,
   setTags,
   normalizeMetadataPointer,
+  prewarmCatalogCache,
+  clientConfig,
+  mainnetBanner,
   _setAgentWallet,
   _setAgentApiKey,
   _resetProfiles,
   _setMockMode,
 } from "./index.js";
-import {
-  recordCatalogSnapshot,
-  recordPreviewSnapshot,
-  _clearCatalogCache,
-} from "./catalogCache.js";
+import { _clearCatalogCache } from "./catalogCache.js";
 import { Keypair } from "@stellar/stellar-sdk";
 
 function mockResponse(data: unknown, ok = true, status = 200): Response {
   const body = JSON.stringify(data);
-  return {
-    ok,
+  return new Response(body, {
     status,
     statusText: ok ? "OK" : "Error",
-    text: () => Promise.resolve(body),
-    json: () => Promise.resolve(data),
-    headers: new Headers({ "content-type": "application/json" }),
-  } as Response;
+    headers: { "content-type": "application/json" },
+  });
 }
 
 const sampleResources = [
@@ -163,7 +169,7 @@ describe("browse", () => {
   it("throws on server error", async () => {
     globalThis.fetch = vi
       .fn()
-      .mockResolvedValue(mockResponse({ error: "Internal server error" }, false, 500));
+      .mockImplementation(async () => mockResponse({ error: "Internal server error" }, false, 500));
     await expect(browse()).rejects.toThrow("Browse failed");
     await expect(browse()).rejects.toThrow("Internal server error");
   });
@@ -474,6 +480,7 @@ describe("preview", () => {
       type: "link",
       verificationStatus: "verified",
       accessUrl: "https://example.com/stellar-intro",
+      cacheStatus: "live",
     });
   });
 
@@ -487,7 +494,7 @@ describe("preview", () => {
     expect(parsed).toHaveProperty("type");
     expect(parsed).toHaveProperty("verificationStatus");
     expect(parsed).toHaveProperty("accessUrl");
-    expect(Object.keys(parsed)).toHaveLength(7);
+    expect(Object.keys(parsed)).toHaveLength(8);
   });
 
   it("formats price with USDC suffix", async () => {
@@ -591,10 +598,8 @@ describe("preview", () => {
       },
     };
 
-    let callCount = 0;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      callCount++;
       if (url.includes("/meta")) {
         return mockResponse(metaWithOwner);
       }
@@ -674,7 +679,7 @@ describe("preview", () => {
     }
   });
 
-  it("sends x-api-key header when api key is configured", async () => {
+  it("keeps the publisher API key out of public preview requests", async () => {
     const wallet = { publicKey: "GOWNER...", secretKey: "SOWNER..." };
     _setAgentWallet(wallet);
     _setAgentApiKey("test-api-key");
@@ -697,10 +702,9 @@ describe("preview", () => {
       },
     };
 
-    let lastInit: RequestInit | undefined;
     vi.spyOn(globalThis, "fetch").mockImplementation(
       async (input: RequestInfo | URL, init?: RequestInit) => {
-        lastInit = init;
+        expect(new Headers(init?.headers).has("x-api-key")).toBe(false);
         const url =
           typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (url.includes("/meta")) return mockResponse(metaWithOwner);
@@ -711,8 +715,7 @@ describe("preview", () => {
 
     try {
       await preview("res-001");
-      // Check that the /verification call also got the x-api-key
-      expect(lastInit?.headers).toEqual(expect.objectContaining({ "x-api-key": "test-api-key" }));
+      expect(globalThis.fetch).toHaveBeenCalledTimes(2);
     } finally {
       _setAgentWallet(null);
       _setAgentApiKey(null);
@@ -798,7 +801,7 @@ describe("publishStatus", () => {
   });
 
   it("throws a deterministic 404 error", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       mockResponse({ error: "Resource not found" }, false, 404),
     );
     await expect(publishStatus({ resourceId: "missing" })).rejects.toThrow(/not found/i);
@@ -997,7 +1000,14 @@ describe("buy – happy path (402 → sign → retry → success)", () => {
         // Horizon balance: enough USDC
         return Promise.resolve(
           mockResponse({
-            balances: [{ asset_type: "credit_alphanum4", asset_code: "USDC", balance: "100.00" }],
+            balances: [
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+                balance: "100.00",
+              },
+            ],
           }),
         );
       }
@@ -1035,7 +1045,14 @@ describe("buy – happy path (402 → sign → retry → success)", () => {
         // Horizon: insufficient balance
         return Promise.resolve(
           mockResponse({
-            balances: [{ asset_type: "credit_alphanum4", asset_code: "USDC", balance: "1.00" }],
+            balances: [
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+                balance: "1.00",
+              },
+            ],
           }),
         );
       }
@@ -1062,7 +1079,14 @@ describe("buy – happy path (402 → sign → retry → success)", () => {
       if (u.includes("/accounts/")) {
         return Promise.resolve(
           mockResponse({
-            balances: [{ asset_type: "credit_alphanum4", asset_code: "USDC", balance: "999.00" }],
+            balances: [
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+                balance: "999.00",
+              },
+            ],
           }),
         );
       }
@@ -1084,6 +1108,67 @@ describe("buy – happy path (402 → sign → retry → success)", () => {
   it("throws when no wallet is configured", async () => {
     _setAgentWallet(null);
     await expect(buy("res-001")).rejects.toThrow("No wallet");
+  });
+
+  it("rejects counterfeit USDC: reports no-trustline when only a fake USDC is present (#1053)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes("/accounts/")) {
+        // A counterfeit "USDC" with a different issuer — should NOT be selected.
+        return Promise.resolve(
+          mockResponse({
+            balances: [
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: "GFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE",
+                balance: "5000.0000000",
+              },
+              { asset_type: "native", balance: "100.0000000" },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(mockResponse({ id: "res-001", title: "Doc", price: "5.00" }));
+    });
+
+    const result = await walletInfo();
+    // The counterfeit should be invisible — no-trustline status, zero USDC.
+    expect(result).toContain("USDC Balance: 0");
+    expect(result).toContain("no-trustline");
+  });
+
+  it("selects only canonical USDC when both real and counterfeit are present (#1053)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((url) => {
+      const u = String(url);
+      if (u.includes("/accounts/")) {
+        return Promise.resolve(
+          mockResponse({
+            balances: [
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: "GFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE",
+                balance: "5000.0000000",
+              },
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+                balance: "42.0000000",
+              },
+              { asset_type: "native", balance: "100.0000000" },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(mockResponse({ id: "res-001", title: "Doc", price: "5.00" }));
+    });
+
+    const result = await walletInfo();
+    // Only the canonical (42.0000000) should be reported, not the counterfeit (5000).
+    expect(result).toContain("USDC Balance: 42.0000000");
+    expect(result).not.toContain("USDC Balance: 5000.0000000");
   });
 });
 
@@ -1111,7 +1196,14 @@ describe("buy – output shape for agent consumption", () => {
       if (u.includes("/accounts/")) {
         return Promise.resolve(
           mockResponse({
-            balances: [{ asset_type: "credit_alphanum4", asset_code: "USDC", balance: "100.00" }],
+            balances: [
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+                balance: "100.00",
+              },
+            ],
           }),
         );
       }
@@ -1175,7 +1267,14 @@ describe("buy – purchase receipt persistence", () => {
       if (u.includes("/accounts/")) {
         return Promise.resolve(
           mockResponse({
-            balances: [{ asset_type: "credit_alphanum4", asset_code: "USDC", balance: "100.00" }],
+            balances: [
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+                balance: "100.00",
+              },
+            ],
           }),
         );
       }
@@ -1218,7 +1317,14 @@ describe("buy – purchase receipt persistence", () => {
       if (u.includes("/accounts/")) {
         return Promise.resolve(
           mockResponse({
-            balances: [{ asset_type: "credit_alphanum4", asset_code: "USDC", balance: "100.00" }],
+            balances: [
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+                balance: "100.00",
+              },
+            ],
           }),
         );
       }
@@ -1256,7 +1362,14 @@ describe("buy – purchase receipt persistence", () => {
       if (u.includes("/accounts/")) {
         return Promise.resolve(
           mockResponse({
-            balances: [{ asset_type: "credit_alphanum4", asset_code: "USDC", balance: "100.00" }],
+            balances: [
+              {
+                asset_type: "credit_alphanum4",
+                asset_code: "USDC",
+                asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+                balance: "100.00",
+              },
+            ],
           }),
         );
       }
@@ -1287,6 +1400,10 @@ describe("dry-run – publish validation", () => {
     _setAgentWallet(testWallet);
     _setAgentApiKey("test-api-key");
     _setMockMode(true);
+    // A dry-run publish reads /agent/status and the wallet balance live
+    // (best-effort). Keep those reads offline so the suite never waits on the
+    // real API or Horizon; the dry run reports the failed read and proceeds.
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("fetch failed"));
   });
 
   afterEach(() => {
@@ -1500,6 +1617,7 @@ describe("registerOnchain – happy path", () => {
       },
       Transaction: vi.fn(function () {
         return {
+          fee: "100",
           sign: vi.fn(),
           toXDR: vi.fn().mockReturnValue("AAAAAQAAAAD...signed"),
         };
@@ -1605,6 +1723,7 @@ describe("registerOnchain – error and retry messaging", () => {
       },
       Transaction: vi.fn(function () {
         return {
+          fee: "100",
           sign: vi.fn(),
           toXDR: vi.fn().mockReturnValue("AAAAAQ...signed"),
         };
@@ -1653,6 +1772,7 @@ describe("registerOnchain – error and retry messaging", () => {
       Keypair: { fromSecret: vi.fn().mockReturnValue({ sign: vi.fn() }) },
       Transaction: vi.fn(function () {
         return {
+          fee: "100",
           sign: vi.fn(),
           toXDR: vi.fn().mockReturnValue("AAAAAQ...signed"),
         };
@@ -1681,7 +1801,7 @@ describe("setupWallet – sponsored account failure diagnostics", () => {
   });
 
   it("returns actionable error when service returns 503 (unavailable)", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       mockResponse({ error: "service temporarily unavailable" }, false, 503),
     );
 
@@ -1807,7 +1927,7 @@ describe("setupWallet – sponsored account failure diagnostics", () => {
 
   it("passes the service's Retry-After through to the agent", async () => {
     const res = mockResponse({ error: "too many requests" }, false, 429);
-    res.headers = new Headers({ "retry-after": "20" });
+    res.headers.set("retry-after", "20");
     vi.spyOn(globalThis, "fetch").mockResolvedValue(res);
 
     expect.assertions(2);
@@ -1821,8 +1941,11 @@ describe("setupWallet – sponsored account failure diagnostics", () => {
 });
 
 describe("repairSponsoredAccount", () => {
-  const secretKey = "SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-  const publicKey = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  // SAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC5MY is a real StrKey-valid
+  // secret seed (derived from Buffer.alloc(32, 0x01)). The test mocks Keypair.fromSecret
+  // so the key is never used for real cryptographic operations.
+  const secretKey = "SAAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQC5MY";
+  const publicKey = "GCFIRY65OQE7DFP5KLNS2PF2LVZMUZYJX4OZIEQ36N2IQANUB5XVYOJR";
 
   beforeEach(() => {
     _resetProfiles();
@@ -1844,7 +1967,12 @@ describe("repairSponsoredAccount", () => {
         subentry_count: 1,
         balances: [
           { asset_type: "native", balance: "2.0000000" },
-          { asset_type: "credit_alphanum4", asset_code: "USDC", balance: "0.0000000" },
+          {
+            asset_type: "credit_alphanum4",
+            asset_code: "USDC",
+            asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            balance: "0.0000000",
+          },
         ],
       }),
     );
@@ -1956,7 +2084,12 @@ describe("multi-wallet profiles", () => {
           subentry_count: 2,
           balances: [
             { asset_type: "native", balance: "100.0000000" },
-            { asset_type: "credit_alphanum4", asset_code: "USDC", balance: "12.5" },
+            {
+              asset_type: "credit_alphanum4",
+              asset_code: "USDC",
+              asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+              balance: "12.5",
+            },
           ],
         }),
       ),
@@ -2019,7 +2152,12 @@ describe("wallet_info balance details", () => {
         subentry_count: 1,
         balances: [
           { asset_type: "native", balance: "5.0000000" },
-          { asset_type: "credit_alphanum4", asset_code: "USDC", balance: "0.0000000" },
+          {
+            asset_type: "credit_alphanum4",
+            asset_code: "USDC",
+            asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            balance: "0.0000000",
+          },
         ],
       }),
     );
@@ -2039,7 +2177,12 @@ describe("wallet_info balance details", () => {
         subentry_count: 1,
         balances: [
           { asset_type: "native", balance: "50.1234567" },
-          { asset_type: "credit_alphanum4", asset_code: "USDC", balance: "99.9999999" },
+          {
+            asset_type: "credit_alphanum4",
+            asset_code: "USDC",
+            asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            balance: "99.9999999",
+          },
         ],
       }),
     );
@@ -2059,7 +2202,12 @@ describe("wallet_info balance details", () => {
         subentry_count: 5, // 5 trustlines/offers/signers
         balances: [
           { asset_type: "native", balance: "20.0000000" },
-          { asset_type: "credit_alphanum4", asset_code: "USDC", balance: "10.0" },
+          {
+            asset_type: "credit_alphanum4",
+            asset_code: "USDC",
+            asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            balance: "10.0",
+          },
         ],
       }),
     );
@@ -2075,7 +2223,12 @@ describe("wallet_info balance details", () => {
         subentry_count: 1,
         balances: [
           { asset_type: "native", balance: "1.0000000" }, // exactly the reserve
-          { asset_type: "credit_alphanum4", asset_code: "USDC", balance: "5.0" },
+          {
+            asset_type: "credit_alphanum4",
+            asset_code: "USDC",
+            asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            balance: "5.0",
+          },
         ],
       }),
     );
@@ -2092,8 +2245,113 @@ describe("wallet_info balance details", () => {
   });
 });
 
-// ── networkProfile (#412) ───────────────────────────────────────────────────
+// ── wallet_allowance (#1052) ────────────────────────────────────────────────
 
+describe("wallet_allowance", () => {
+  let purchaseDir: string;
+
+  beforeEach(async () => {
+    _resetProfiles();
+    _setAgentWallet(testWallet);
+    const { mkdtempSync } = await import("fs");
+    const { tmpdir } = await import("os");
+    const { join } = await import("path");
+    purchaseDir = mkdtempSync(join(tmpdir(), "mv-allowance-"));
+    const { _setPurchasesFilePath, _clearPurchases } = await import("./purchaseHistory.js");
+    _setPurchasesFilePath(join(purchaseDir, "purchases.json"));
+    _clearPurchases();
+  });
+
+  afterEach(async () => {
+    _setAgentWallet(null);
+    _resetProfiles();
+    const { rmSync } = await import("fs");
+    rmSync(purchaseDir, { recursive: true, force: true });
+    const { _setPurchasesFilePath } = await import("./purchaseHistory.js");
+    _setPurchasesFilePath(null);
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  function mockFundedAccount(usdc = "7.5000000") {
+    return vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      mockResponse({
+        subentry_count: 1,
+        balances: [
+          { asset_type: "native", balance: "20.0000000" },
+          {
+            asset_type: "credit_alphanum4",
+            asset_code: "USDC",
+            asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+            balance: usdc,
+          },
+        ],
+      }),
+    );
+  }
+
+  it("summarizes balance, pending spend, and ceiling with asset/network identity", async () => {
+    const { recordPurchase } = await import("./purchaseHistory.js");
+    recordPurchase({
+      resourceId: "res-pending",
+      amount: "2.5",
+      network: "stellar:testnet",
+      txHash: null,
+      receiptRef: "x402:pending",
+      profile: "default",
+    });
+    recordPurchase({
+      resourceId: "res-other-network",
+      amount: "1",
+      network: "stellar:pubnet",
+      txHash: null,
+      profile: "default",
+    });
+    recordPurchase({
+      resourceId: "res-settled",
+      amount: "4",
+      network: "stellar:testnet",
+      txHash: "a".repeat(64),
+      profile: "default",
+    });
+    vi.stubEnv("MINDVAULT_MAX_AUTO_PAY_USDC", "3");
+    mockFundedAccount();
+
+    const text = await walletAllowance();
+
+    expect(text).toContain("Wallet allowance (read-only)");
+    expect(text).toContain("Profile: default");
+    expect(text).toContain("Network: stellar:testnet");
+    expect(text).toContain("Asset: USDC (issuer GBBD47IF");
+    expect(text).toContain("USDC balance: 7.5 USDC · stellar:testnet");
+    expect(text).toContain(
+      "Estimated pending spend: 2.5 USDC · stellar:testnet (estimate; 1 receipt(s))",
+    );
+    expect(text).toContain("Configured payment ceiling: 3 USDC · stellar:testnet");
+    // min(ceiling 3, balance 7.5 - pending 2.5 = 5)
+    expect(text).toContain("Estimated remaining allowance: 3 USDC · stellar:testnet (estimate;");
+    expect(text).toContain("res-pending");
+    expect(text).not.toContain("res-other-network");
+    expect(text).not.toContain("res-settled");
+    expect(text).toContain("No signing, transfer, or payment was performed");
+  });
+
+  it("reports zero pending spend when no receipts exist", async () => {
+    mockFundedAccount();
+
+    const text = await walletAllowance();
+
+    expect(text).toContain("Estimated pending spend: 0 USDC · stellar:testnet");
+    expect(text).toContain("0 receipt(s)");
+  });
+
+  it("requires an active wallet", async () => {
+    _setAgentWallet(null);
+    await expect(walletAllowance()).rejects.toThrow(/mindvault_setup_wallet/);
+  });
+});
+
+// ── networkProfile (#412) ───────────────────────────────────────────────────
 describe("networkProfile", () => {
   it("returns all expected fields in deterministic JSON format", () => {
     const result = networkProfile();
@@ -2820,7 +3078,12 @@ describe("API health preflight before mutation tools (#603)", () => {
       dryRun: true,
     });
     expect(JSON.parse(result).mode).toBe("dry-run");
-    expect(fetchMock).not.toHaveBeenCalled();
+    // The dry run may read /agent/status and the balance live (#856), but it
+    // never runs the GET /resources reachability preflight.
+    const preflightCalls = fetchMock.mock.calls
+      .map(([url]) => String(url))
+      .filter((url) => /\/resources(\?|$)/.test(url));
+    expect(preflightCalls).toEqual([]);
   });
 });
 
@@ -2906,7 +3169,12 @@ describe("setupWallet – half-completed sponsored creation", () => {
           subentry_count: 1,
           balances: [
             { asset_type: "native", balance: "10.0000000" },
-            { asset_type: "credit_alphanum4", asset_code: "USDC", balance: "25.0" },
+            {
+              asset_type: "credit_alphanum4",
+              asset_code: "USDC",
+              asset_issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+              balance: "25.0",
+            },
           ],
         }),
       ),
@@ -2958,7 +3226,7 @@ describe("state-mutating calls are serialized (#550)", () => {
     // across an `await` boundary (the sponsored-account POST). Serialized under
     // the state mutex, neither may clobber the other's saveState(), so both
     // profiles must survive.
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       mockResponse({ publicKey: SPONSORED_PUBLIC, secretKey: SPONSORED_SECRET }),
     );
 
@@ -2981,7 +3249,7 @@ describe("state-mutating calls are serialized (#550)", () => {
     // Interleave a quick synchronous mutating call with a slow async one. Both
     // go through the same lock, so the slow wallet setup cannot run its
     // read-modify-write while use_profile is mid-flight and drop its profile.
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       mockResponse({ publicKey: SPONSORED_PUBLIC, secretKey: SPONSORED_SECRET }),
     );
 
@@ -3021,8 +3289,22 @@ describe("offline catalog cache fallback (#556)", () => {
     accessUrl: "https://example.com/c1",
   };
 
+  async function primeCatalog(...queries: string[]) {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => mockResponse([catalogItem]));
+    if (queries.length === 0) {
+      await browse();
+    } else {
+      for (const query of queries) await search(query);
+    }
+  }
+
+  async function primePreview(meta: unknown) {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => mockResponse(meta));
+    await preview("res-9");
+  }
+
   it("browse serves the cached snapshot with an age label when the API is unreachable", async () => {
-    recordCatalogSnapshot([catalogItem]);
+    await primeCatalog();
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("ECONNREFUSED: Connection refused"));
 
     const out = await browse();
@@ -3032,7 +3314,7 @@ describe("offline catalog cache fallback (#556)", () => {
   });
 
   it("search applies filters to the cached snapshot and labels it when offline", async () => {
-    recordCatalogSnapshot([catalogItem]);
+    await primeCatalog("Cached", "no-match-whatsoever");
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("ECONNREFUSED"));
 
     const out = await search("Cached");
@@ -3044,7 +3326,7 @@ describe("offline catalog cache fallback (#556)", () => {
   });
 
   it("preview serves the cached meta with an age label when unreachable", async () => {
-    recordPreviewSnapshot("res-9", {
+    await primePreview({
       id: "res-9",
       title: "Cached Preview",
       price: "4",
@@ -3064,7 +3346,7 @@ describe("offline catalog cache fallback (#556)", () => {
     // 502/503/504 mean the catalog could not answer — exactly what the offline
     // snapshot is for. The label names the status rather than claiming the API
     // was unreachable (#837).
-    recordCatalogSnapshot([catalogItem]);
+    await primeCatalog();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       mockResponse({ error: "bad gateway" }, false, 502),
     );
@@ -3077,7 +3359,7 @@ describe("offline catalog cache fallback (#556)", () => {
   });
 
   it("serves the snapshot when the catalog is rate limited", async () => {
-    recordCatalogSnapshot([catalogItem]);
+    await primeCatalog();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       mockResponse({ error: "slow down" }, false, 429),
     );
@@ -3091,7 +3373,7 @@ describe("offline catalog cache fallback (#556)", () => {
     // A 400 is the catalog answering about this request. Serving a snapshot
     // would tell the agent the API is unreachable and leave it repeating an
     // invalid call against data that can never reflect it (#837).
-    recordCatalogSnapshot([catalogItem]);
+    await primeCatalog();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       mockResponse({ error: "minPrice must be numeric" }, false, 400),
     );
@@ -3100,7 +3382,7 @@ describe("offline catalog cache fallback (#556)", () => {
   });
 
   it("surfaces an auth error rather than serving the cache", async () => {
-    recordCatalogSnapshot([catalogItem]);
+    await primeCatalog();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       mockResponse({ error: "forbidden" }, false, 403),
     );
@@ -3109,7 +3391,7 @@ describe("offline catalog cache fallback (#556)", () => {
   });
 
   it("surfaces a 404 on preview instead of returning another resource's snapshot", async () => {
-    recordPreviewSnapshot("res-9", { id: "res-9", title: "Cached Preview", price: "4" });
+    await primePreview({ id: "res-9", title: "Cached Preview", price: "4" });
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       mockResponse({ error: "not found" }, false, 404),
     );
@@ -3118,7 +3400,7 @@ describe("offline catalog cache fallback (#556)", () => {
   });
 
   it("serves the cached preview when the catalog answers 503", async () => {
-    recordPreviewSnapshot("res-9", {
+    await primePreview({
       id: "res-9",
       title: "Cached Preview",
       price: "4",
@@ -3144,7 +3426,7 @@ describe("offline catalog cache fallback (#556)", () => {
 
   it("a mutating tool never falls back to the cached catalog", async () => {
     // Prime the cache as if a successful read had happened earlier.
-    recordCatalogSnapshot([catalogItem]);
+    await primeCatalog();
     _setAgentWallet(testWallet);
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("ECONNREFUSED"));
 
@@ -3152,106 +3434,5 @@ describe("offline catalog cache fallback (#556)", () => {
     await expect(
       dispatchTool("mindvault_register", { name: "N", email: "e@example.com" }),
     ).rejects.toThrow();
-  });
-});
-
-// ── disputeResource (#869) ──────────────────────────────────────────────────
-
-describe("disputeResource", () => {
-  beforeEach(() => {
-    _resetProfiles();
-  });
-
-  it("throws when no wallet is set up", async () => {
-    await expect(disputeResource("res-001", "flag", "Spam")).rejects.toThrow("No wallet");
-  });
-
-  it("succeeds (flag) in mock mode when wallet is present", async () => {
-    _setAgentWallet({
-      publicKey: "GA6HCMBLTZS5VYYBCATRBRZ3BZJMAFUDKYYF6AH6MVCMGWMRDNSWJPIH",
-      secretKey: "SD1234567890123456789012345678901234567890123456789012345",
-    });
-    process.env.MINDVAULT_MOCK = "1";
-    try {
-      const res = await disputeResource("res-001", "flag", "Duplicate listing");
-      const parsed = JSON.parse(res);
-      expect(parsed.status).toBe("success");
-      expect(parsed.resourceId).toBe("res-001");
-      expect(parsed.action).toBe("flag");
-      expect(parsed.reason).toBe("Duplicate listing");
-      expect(parsed.txHash).toMatch(/MOCK_TX_DISPUTE_FLAG/);
-    } finally {
-      delete process.env.MINDVAULT_MOCK;
-    }
-  });
-
-  it("succeeds (unflag) in mock mode when wallet is present", async () => {
-    _setAgentWallet({
-      publicKey: "GA6HCMBLTZS5VYYBCATRBRZ3BZJMAFUDKYYF6AH6MVCMGWMRDNSWJPIH",
-      secretKey: "SD1234567890123456789012345678901234567890123456789012345",
-    });
-    process.env.MINDVAULT_MOCK = "1";
-    try {
-      const res = await disputeResource("res-001", "unflag", "Issue resolved");
-      const parsed = JSON.parse(res);
-      expect(parsed.status).toBe("success");
-      expect(parsed.action).toBe("unflag");
-      expect(parsed.txHash).toMatch(/MOCK_TX_DISPUTE_UNFLAG/);
-    } finally {
-      delete process.env.MINDVAULT_MOCK;
-    }
-  });
-
-  it("dispatches through dispatchTool with valid arguments", async () => {
-    _setAgentWallet({
-      publicKey: "GA6HCMBLTZS5VYYBCATRBRZ3BZJMAFUDKYYF6AH6MVCMGWMRDNSWJPIH",
-      secretKey: "SD1234567890123456789012345678901234567890123456789012345",
-    });
-    process.env.MINDVAULT_MOCK = "1";
-    try {
-      const res = await dispatchTool("mindvault_dispute", {
-        resourceId: "res-001",
-        action: "flag",
-        reason: "Test flag",
-      });
-      expect(res).toContain("success");
-      expect(res).toContain("flag");
-    } finally {
-      delete process.env.MINDVAULT_MOCK;
-    }
-  });
-
-  it("rejects an invalid action value", async () => {
-    _setAgentWallet({
-      publicKey: "GA6HCMBLTZS5VYYBCATRBRZ3BZJMAFUDKYYF6AH6MVCMGWMRDNSWJPIH",
-      secretKey: "SD1234567890123456789012345678901234567890123456789012345",
-    });
-    process.env.MINDVAULT_MOCK = "1";
-    try {
-      await expect(
-        dispatchTool("mindvault_dispute", {
-          resourceId: "res-001",
-          action: "delete",
-          reason: "bad",
-        }),
-      ).rejects.toThrow();
-    } finally {
-      delete process.env.MINDVAULT_MOCK;
-    }
-  });
-
-  it("rejects a missing reason", async () => {
-    _setAgentWallet({
-      publicKey: "GA6HCMBLTZS5VYYBCATRBRZ3BZJMAFUDKYYF6AH6MVCMGWMRDNSWJPIH",
-      secretKey: "SD1234567890123456789012345678901234567890123456789012345",
-    });
-    process.env.MINDVAULT_MOCK = "1";
-    try {
-      await expect(
-        dispatchTool("mindvault_dispute", { resourceId: "res-001", action: "flag" }),
-      ).rejects.toThrow();
-    } finally {
-      delete process.env.MINDVAULT_MOCK;
-    }
   });
 });

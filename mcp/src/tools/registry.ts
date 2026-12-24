@@ -1,9 +1,5 @@
-import {
-  createRegistryClient,
-  Errors as RegistryErrors,
-  listResources,
-  type Resource,
-} from "@mindvault/registry-client";
+import { createLimitedRegistryClient } from "../upstreamStellar.js";
+import { Errors as RegistryErrors, listResources, type Resource } from "@mindvault/registry-client";
 import {
   BASE_URL,
   HORIZON_URL,
@@ -12,6 +8,7 @@ import {
   _isMock,
   jsonFetch,
   NETWORK,
+  networkPreset,
   REGISTRY_CONTRACT_ID,
   REGISTRY_NETWORK_PASSPHRASE,
   SOROBAN_RPC_URL,
@@ -22,6 +19,8 @@ import {
 } from "../runtime.js";
 import type { CatalogFilters } from "../catalogFilters.js";
 import { mapRegistryError, mapTransportError, mcpError, throwHttpError } from "../errorMapping.js";
+import { truncateResponse } from "../truncation.js";
+import { type ToolOutcome } from "../toolResult.js";
 import { fetchWithTimeout } from "../httpTimeout.js";
 import { withRetry } from "../retry.js";
 import { parseMetadataHash, describeMetadataPointerHash } from "../metadataHash.js";
@@ -29,6 +28,7 @@ import { mainnetAllowedFromEnv, formatMainnetDiagnostics } from "../mainnetGuard
 import { mockRegistryCount, mockRegistryList, mockRegistryLookup } from "../mock.js";
 import { type AgentWallet } from "../profiles.js";
 import { stroopsToUsdc } from "../usdcAmount.js";
+import { findCanonicalUsdc } from "../usdcIdentity.js";
 
 export interface BalanceDetails {
   status: "missing" | "no-trustline" | "zero" | "funded";
@@ -95,9 +95,7 @@ export async function getBalanceDetails(publicKey: string): Promise<BalanceDetai
   const reserve = baseReserve + subentryCount * entryReserve;
   const available = Math.max(0, parseFloat(xlm) - reserve);
 
-  const usdcBalance = balances.find(
-    (b: any) => b.asset_type === "credit_alphanum4" && b.asset_code === "USDC",
-  );
+  const usdcBalance = findCanonicalUsdc(balances, networkPreset.usdcClassicIssuer);
 
   if (!usdcBalance) {
     return {
@@ -159,7 +157,7 @@ export async function getAccountBalances(
   if (!res.ok) return { usdc: "0", native: "0", funded: false };
   const data: any = await res.json();
   const balances: any[] = data.balances ?? [];
-  const usdc = balances.find((b) => b.asset_type === "credit_alphanum4" && b.asset_code === "USDC");
+  const usdc = findCanonicalUsdc(balances, networkPreset.usdcClassicIssuer);
   const native = balances.find((b) => b.asset_type === "native");
   return { usdc: usdc?.balance ?? "0", native: native?.balance ?? "0", funded: true };
 }
@@ -197,7 +195,7 @@ export async function insufficientFundsMessage(
 export async function registryLookup(resourceId: string): Promise<string> {
   if (_isMock())
     return mockRegistryLookup(resourceId, REGISTRY_CONTRACT_ID, currentWallet()?.publicKey);
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -273,7 +271,7 @@ export async function registryList(start: number, limit: number): Promise<string
   if (_isMock())
     return mockRegistryList(start, limit, REGISTRY_CONTRACT_ID, currentWallet()?.publicKey);
 
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -352,7 +350,7 @@ export async function registryList(start: number, limit: number): Promise<string
 export async function registryCount(creator?: string): Promise<string> {
   if (_isMock()) return mockRegistryCount(creator, REGISTRY_CONTRACT_ID);
 
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -473,7 +471,7 @@ export async function checkConsistency(
   let onchainData: any = null;
   let onchainError: string | null = null;
   try {
-    const client = createRegistryClient({
+    const client = createLimitedRegistryClient({
       contractId: REGISTRY_CONTRACT_ID,
       rpcUrl: SOROBAN_RPC_URL,
       networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -593,7 +591,7 @@ export async function pendingTransfer(resourceId: string): Promise<string> {
   }
 
   // First confirm the resource exists on-chain to give a meaningful error.
-  const client = createRegistryClient({
+  const client = createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -648,7 +646,7 @@ export async function pendingTransfer(resourceId: string): Promise<string> {
 
     const keyBase64 = ledgerKey.toXDR("base64");
 
-    const rpcRes = await fetch(SOROBAN_RPC_URL, {
+    const rpcRes = await httpFetch(SOROBAN_RPC_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -725,44 +723,327 @@ export async function pendingTransfer(resourceId: string): Promise<string> {
   );
 }
 
-/** Batch catalog lookup — resolve multiple resource ids in one call. */
-export async function batchCatalogLookupOutcome(
-  resourceIds: string[],
-  refetch?: boolean,
-): Promise<string> {
-  const ids = [...new Set(resourceIds)];
-  const results: Record<string, unknown>[] = [];
-  let found = 0;
-  let missing = 0;
-  for (const id of ids) {
-    try {
-      const res = await jsonFetch(`${BASE_URL}/resources/${id}/meta`);
-      if (res.ok) {
-        results.push({ id, found: true, ...res.data });
-        found++;
-      } else {
-        results.push({ id, found: false });
-        missing++;
-      }
-    } catch {
-      results.push({ id, found: false });
-      missing++;
+export async function previewMetadataHashOutcome(resourceId: string): Promise<ToolOutcome> {
+  let pointer: unknown;
+  let source: string | null = null;
+
+  if (_isMock()) {
+    const raw = mockRegistryLookup(resourceId, REGISTRY_CONTRACT_ID, currentWallet()?.publicKey);
+    const parsed = JSON.parse(raw);
+    if (!parsed.found) {
+      // Same semantics as the live path: an id that is not registered on-chain
+      // is an input problem, not a digest problem.
+      throw mcpError(
+        mapRegistryError({
+          operation: `Metadata hash preview for resource "${resourceId}"`,
+          message: `Resource "${resourceId}" is not registered on-chain.`,
+          notFound: true,
+        }),
+      );
     }
+    pointer = parsed.metadata;
+    source = "on-chain (mock)";
+  } else {
+    const client = createLimitedRegistryClient({
+      contractId: REGISTRY_CONTRACT_ID,
+      rpcUrl: SOROBAN_RPC_URL,
+      networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+    });
+    let tx: Awaited<ReturnType<typeof client.get>>;
+    try {
+      tx = await client.get({ id: resourceId });
+    } catch (err: any) {
+      throw mcpError(
+        mapTransportError({
+          operation: `Metadata hash preview failed for resource "${resourceId}" (contract ${REGISTRY_CONTRACT_ID}, RPC ${SOROBAN_RPC_URL})`,
+          source: "soroban",
+          error: err,
+        }),
+      );
+    }
+    if (tx.result.isErr()) {
+      const err = tx.result.unwrapErr();
+      if (err.message === RegistryErrors[2].message) {
+        throw mcpError(
+          mapRegistryError({
+            operation: `Metadata hash preview for resource "${resourceId}"`,
+            message: err.message,
+            notFound: true,
+          }),
+        );
+      }
+      throw mcpError(
+        mapRegistryError({
+          operation: `Contract error for resource "${resourceId}" (contract ${REGISTRY_CONTRACT_ID}, network ${REGISTRY_NETWORK_PASSPHRASE})`,
+          message: err.message,
+        }),
+      );
+    }
+    pointer = tx.result.unwrap().metadata;
+    source = "on-chain";
   }
-  return JSON.stringify({ requested: ids.length, found, missing, items: results }, null, 2);
+
+  const report = describeMetadataPointerHash(pointer);
+  const structured = {
+    resourceId,
+    pointer: { source, present: typeof pointer === "string" && pointer.trim() !== "" },
+    report,
+  };
+  const lines = [
+    `Resource: ${resourceId}`,
+    `Metadata pointer source: ${source ?? "none"}`,
+    `Digest anchored: ${report.present ? "yes" : "no"}`,
+  ];
+  if (report.present && report.valid) {
+    lines.push(`Algorithm: ${report.algorithm}`, `Canonical digest: ${report.canonical}`);
+  } else {
+    lines.push(`Digest: ${report.reason ?? "not anchored"}`);
+  }
+  const text = truncateResponse(lines.join("\n"));
+  return { text, structured };
 }
 
-/** Preview the metadata hash for a resource. */
-export async function previewMetadataHashOutcome(resourceId: string): Promise<string> {
-  const res = await jsonFetch(`${BASE_URL}/resources/${resourceId}/meta`);
-  if (!res.ok) {
+/**
+ * Field-level metadata diff between the off-chain API catalog and the
+ * on-chain vault-registry record for a single resource.
+ *
+ * Design constraints (issue #1035):
+ *  - Read-only: no state changes, no payments.
+ *  - Identifies the comparison sources (API base URL, contract ID) and
+ *    the network (Stellar network passphrase, x402 network) so operators
+ *    know exactly which pair of records they are comparing.
+ *  - Handles missing records on either side without throwing.
+ *  - Never exposes protected resource content: the diff covers only the
+ *    fields an operator needs to detect sync drift (price, listing status,
+ *    metadata pointer, owner/creator, tags). The resource's paywalled
+ *    payload is never fetched or included.
+ */
+export async function metadataDiff(resourceId: string): Promise<string> {
+  if (!resourceId) throw new Error("resourceId is required.");
+
+  // ── Off-chain: API catalog ────────────────────────────────────────────────
+  const apiRes = await jsonFetch(`${BASE_URL}/resources/${resourceId}/meta`);
+  const apiData = apiRes.ok ? (apiRes.data as Record<string, unknown> | null) : null;
+
+  // ── On-chain: vault-registry contract ────────────────────────────────────
+  let onchainData: any = null;
+  let onchainError: string | null = null;
+  if (!_isMock()) {
+    try {
+      const client = createLimitedRegistryClient({
+        contractId: REGISTRY_CONTRACT_ID,
+        rpcUrl: SOROBAN_RPC_URL,
+        networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+      });
+      const tx = await client.get({ id: resourceId });
+      if (tx.result.isOk()) {
+        onchainData = tx.result.unwrap();
+      } else {
+        onchainError = tx.result.unwrapErr().message;
+      }
+    } catch (err: any) {
+      onchainError = err?.message ?? String(err);
+    }
+  } else {
+    // Mock mode: synthesise a minimal on-chain record from the API response
+    // so the diff tool is testable without a live Soroban RPC.
+    if (apiData) {
+      // Convert the API's decimal USDC price string to stroops so the diff
+      // comparison produces "match" for price when both sides agree.
+      const { usdcToStroops } = await import("../usdcAmount.js");
+      const priceStroops =
+        typeof apiData.price === "string" ? (usdcToStroops(String(apiData.price)) ?? 0n) : 0n;
+      onchainData = {
+        id: resourceId,
+        creator: apiData.ownerAddress ?? null,
+        price: priceStroops,
+        metadata: apiData.accessUrl ?? null,
+        listed: apiData.verificationStatus === "verified",
+        tags: Array.isArray(apiData.tags) ? apiData.tags : [],
+      };
+    }
+  }
+
+  // ── Context block (always present) ───────────────────────────────────────
+  const context = {
+    apiSource: BASE_URL,
+    onchainSource: REGISTRY_CONTRACT_ID,
+    network: STELLAR_NETWORK,
+    x402Network: NETWORK,
+    rpc: SOROBAN_RPC_URL,
+  };
+
+  // ── Missing on both sides ─────────────────────────────────────────────────
+  if (!apiData && !onchainData) {
     return JSON.stringify(
-      { resourceId, pointer: null, report: null, message: "Resource not found." },
+      {
+        resourceId,
+        apiFound: false,
+        onchainFound: false,
+        onchainError,
+        fields: [],
+        discrepancyCount: 0,
+        summary: `Resource "${resourceId}" was not found in the API catalog or on the on-chain registry.`,
+        ...context,
+      },
       null,
       2,
     );
   }
-  const pointer: string | null = typeof res.data?.metadata === "string" ? res.data.metadata : null;
-  const report = pointer ? describeMetadataPointerHash(pointer) : null;
-  return JSON.stringify({ resourceId, pointer, report }, null, 2);
+
+  // ── Missing only in API ───────────────────────────────────────────────────
+  if (!apiData) {
+    const onchainPrice = stroopsToUsdc(BigInt(onchainData.price as unknown as bigint));
+    return JSON.stringify(
+      {
+        resourceId,
+        apiFound: false,
+        onchainFound: true,
+        onchainError: null,
+        fields: [
+          fieldEntry("id", null, onchainData.id),
+          fieldEntry("creator", null, onchainData.creator),
+          fieldEntry("price", null, `${onchainPrice} USDC`),
+          fieldEntry("metadata", null, onchainData.metadata),
+          fieldEntry("listed", null, onchainData.listed),
+          fieldEntry("tags", null, onchainData.tags ?? []),
+        ],
+        discrepancyCount: 6,
+        summary: `Resource "${resourceId}" exists on-chain but is missing from the API catalog. All on-chain fields are unmatched.`,
+        ...context,
+      },
+      null,
+      2,
+    );
+  }
+
+  // ── Missing only on-chain ─────────────────────────────────────────────────
+  if (!onchainData) {
+    return JSON.stringify(
+      {
+        resourceId,
+        apiFound: true,
+        onchainFound: false,
+        onchainError,
+        fields: [
+          fieldEntry("id", apiData.id ?? null, null),
+          fieldEntry("price", apiData.price ?? null, null),
+          fieldEntry("metadata", apiData.accessUrl ?? null, null),
+          fieldEntry("listed", apiData.verificationStatus === "verified", null),
+          fieldEntry("tags", apiData.tags ?? [], null),
+        ],
+        discrepancyCount: 5,
+        summary: `Resource "${resourceId}" exists in the API catalog but has not been registered on-chain yet.`,
+        ...context,
+      },
+      null,
+      2,
+    );
+  }
+
+  // ── Both sides present: field-level diff ─────────────────────────────────
+  const onchainPrice = stroopsToUsdc(BigInt(onchainData.price as unknown as bigint));
+
+  // Normalise the API price to 7-decimal USDC form so "5" and "5.0000000" compare equal.
+  const apiPriceNorm = apiData.price != null ? normalisePriceUsdc(String(apiData.price)) : null;
+
+  const fields: FieldDiff[] = [
+    // id
+    fieldEntry("id", String(apiData.id ?? ""), String(onchainData.id ?? "")),
+
+    // price — both sides expressed as "<decimal> USDC" for human-readable diff
+    fieldEntry("price", apiPriceNorm, `${onchainPrice} USDC`),
+
+    // metadata pointer — API stores as accessUrl; on-chain stores as metadata
+    fieldEntry(
+      "metadata",
+      typeof apiData.accessUrl === "string" ? apiData.accessUrl : null,
+      typeof onchainData.metadata === "string" ? onchainData.metadata : null,
+    ),
+
+    // listing status — API uses verificationStatus; on-chain uses a boolean listed flag
+    fieldEntry("listed", apiData.verificationStatus === "verified", Boolean(onchainData.listed)),
+
+    // owner/creator — API uses ownerAddress; on-chain uses creator
+    fieldEntry(
+      "creator",
+      typeof apiData.ownerAddress === "string" ? apiData.ownerAddress : null,
+      typeof onchainData.creator === "string" ? onchainData.creator : null,
+    ),
+
+    // tags
+    fieldEntry(
+      "tags",
+      Array.isArray(apiData.tags) ? (apiData.tags as string[]) : [],
+      Array.isArray(onchainData.tags) ? (onchainData.tags as string[]) : [],
+    ),
+  ];
+
+  const discrepancyCount = fields.filter((f) => f.status === "mismatch").length;
+  const summary =
+    discrepancyCount === 0
+      ? "All compared fields match between the API catalog and the on-chain registry."
+      : `Found ${discrepancyCount} field discrepanc${discrepancyCount === 1 ? "y" : "ies"} between the API catalog and the on-chain registry.`;
+
+  return JSON.stringify(
+    {
+      resourceId,
+      apiFound: true,
+      onchainFound: true,
+      onchainError: null,
+      fields,
+      discrepancyCount,
+      summary,
+      ...context,
+    },
+    null,
+    2,
+  );
+}
+
+/**
+ * Normalise a USDC decimal string (e.g. "5" or "5.00") to the 7-decimal form
+ * that `stroopsToUsdc` always returns (e.g. "5.0000000 USDC"), so the price
+ * comparison produces "match" when both sides represent the same amount.
+ */
+function normalisePriceUsdc(decimal: string): string {
+  const n = parseFloat(decimal);
+  if (!Number.isFinite(n)) return `${decimal} USDC`;
+  return `${n.toFixed(7)} USDC`;
+}
+
+/** A single field comparison entry in the diff output. */
+interface FieldDiff {
+  field: string;
+  status: "match" | "mismatch" | "missing_api" | "missing_onchain";
+  api: unknown;
+  onchain: unknown;
+}
+
+/**
+ * Build a FieldDiff entry, determining whether the two values match.
+ * Arrays are compared by sorted JSON serialization so tag order does not
+ * produce spurious mismatches.
+ */
+function fieldEntry(field: string, api: unknown, onchain: unknown): FieldDiff {
+  if (api === null && onchain !== null) {
+    return { field, status: "missing_api", api, onchain };
+  }
+  if (onchain === null && api !== null) {
+    return { field, status: "missing_onchain", api, onchain };
+  }
+  if (api === null && onchain === null) {
+    return { field, status: "match", api, onchain };
+  }
+
+  let match: boolean;
+  if (Array.isArray(api) && Array.isArray(onchain)) {
+    match =
+      JSON.stringify([...(api as unknown[])].sort()) ===
+      JSON.stringify([...(onchain as unknown[])].sort());
+  } else {
+    match = String(api) === String(onchain);
+  }
+
+  return { field, status: match ? "match" : "mismatch", api, onchain };
 }

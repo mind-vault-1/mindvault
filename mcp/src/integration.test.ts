@@ -19,6 +19,7 @@ import {
   startIntegrationHarness,
   type IntegrationHarness,
 } from "./integrationHarness.js";
+import { checkOutput, successSchemaOf, TOOL_ERROR_OUTPUT_SCHEMA } from "./outputValidation.js";
 
 // Activate mock fixtures and isolate state before the server module loads.
 process.env.MINDVAULT_MOCK = "1";
@@ -43,6 +44,20 @@ describe("MCP integration harness", () => {
 
   beforeEach(() => {
     _resetProfiles();
+  });
+
+  it("advertises the safe purchase prompt and rejects invalid requests", async () => {
+    const name = "safe_purchase_review";
+    const { prompts } = await harness.client.listPrompts();
+    expect(prompts.find((prompt) => prompt.name === name)?.arguments).toEqual([
+      expect.objectContaining({ name: "resourceId", required: true }),
+    ]);
+    await expect(harness.client.getPrompt({ name })).rejects.toMatchObject({ code: -32602 });
+    const result = await harness.client.getPrompt({ name, arguments: { resourceId: "res-123" } });
+    expect(result.messages[1].content).toMatchObject({
+      type: "text",
+      text: expect.stringContaining("explicit approval"),
+    });
   });
 
   it("lists tools through the SDK request interface", async () => {
@@ -276,6 +291,40 @@ describe("MCP integration harness", () => {
     const hitData = harnessStructuredContent(hit);
     expect(hitData?.found).toBe(true);
     expect(hitData).toHaveProperty("id");
+  });
+
+  it("serves the network profile through MCP with valid success and error content (#1189)", async () => {
+    const { tools } = await harness.listTools();
+    const profileTool = tools.find((tool) => tool.name === "mindvault_network_profile") as
+      | { outputSchema?: Record<string, unknown> }
+      | undefined;
+    expect(profileTool?.outputSchema).toBeDefined();
+
+    const success = await harness.callTool("mindvault_network_profile", {
+      sections: ["network", "policies"],
+    });
+    expect(harnessIsToolError(success)).toBe(false);
+    const successContent = harnessStructuredContent(success);
+    expect(successContent).toBeDefined();
+    expect(checkOutput(successSchemaOf(profileTool?.outputSchema)!, successContent)).toEqual({
+      valid: true,
+    });
+    expect(successContent).toMatchObject({
+      schema: "mindvault.network-profile/v1",
+      sections: ["network", "policies"],
+    });
+
+    const failure = await harness.callTool("mindvault_network_profile", {
+      sections: ["not-a-network-section"],
+    });
+    expect(harnessIsToolError(failure)).toBe(true);
+    expect(harnessResultText(failure)).toMatch(/^Error:/);
+    const errorContent = harnessStructuredContent(failure);
+    expect(errorContent).toBeDefined();
+    expect(checkOutput(TOOL_ERROR_OUTPUT_SCHEMA, errorContent)).toEqual({
+      valid: true,
+    });
+    expect(errorContent).toHaveProperty("troubleshooting");
   });
 
   it("keeps browse and wallet text unchanged while attaching a sidecar (#553)", async () => {

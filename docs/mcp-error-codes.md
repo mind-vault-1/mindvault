@@ -60,8 +60,12 @@ report, or a client's error handler.
 | `MV_CLOCK_SKEW`               | `auth`       | ✅ safe        | A request signature was rejected because this machine's clock is outside the accepted window.                         |
 | `MV_CONFLICT`                 | `conflict`   | ❌ unsafe      | The resource is already in the requested state.                                                                       |
 | `MV_CONTRACT_ERROR`           | `contract`   | ❌ unsafe      | The vault-registry contract rejected the call or is not the expected contract.                                        |
+| `MV_CURSOR_EXPIRED`           | `validation` | ❌ unsafe      | The cursor is older than the 15-minute validity window.                                                               |
+| `MV_CURSOR_INVALID`           | `validation` | ❌ unsafe      | The cursor is malformed, from another tool, or bound to different arguments.                                          |
+| `MV_CURSOR_TAMPERED`          | `validation` | ❌ unsafe      | The cursor's signature did not verify; its payload was edited or came from a different server.                        |
 | `MV_INSUFFICIENT_FUNDS`       | `payment`    | ✅ safe        | The wallet lacks the USDC or the native XLM reserve needed to pay.                                                    |
 | `MV_MAINNET_UNCONFIRMED`      | `validation` | ❌ unsafe      | A mainnet mutation or payment was attempted without explicit confirmation.                                            |
+| `MV_MALFORMED_RESPONSE`       | `server`     | ✅ safe        | The upstream answered with a body that was not JSON — a proxy, gateway or load balancer usually does this.            |
 | `MV_NETWORK_UNREACHABLE`      | `network`    | ✅ safe        | The service could not be reached — DNS failure, refused connection, or a dropped socket.                              |
 | `MV_NOT_FOUND`                | `not_found`  | ❌ unsafe      | The referenced resource does not exist.                                                                               |
 | `MV_PAYMENT_CEILING_EXCEEDED` | `payment`    | ✅ safe        | The price exceeds the configured auto-pay ceiling, so no payment was attempted.                                       |
@@ -115,7 +119,40 @@ The last row is the one that matters most: a bare 402 is the resource stating
 its price, not a failed payment. Conflating the two would send an agent to
 check a transaction it never made.
 
+Cursor failures are classified locally, before any HTTP mapping:
+
+| Situation                                   | Code                 |
+| ------------------------------------------- | -------------------- |
+| Malformed, wrong-tool, or old-version token | `MV_CURSOR_INVALID`  |
+| Payload edited or signed by another key     | `MV_CURSOR_TAMPERED` |
+| Older than the 15-minute validity window    | `MV_CURSOR_EXPIRED`  |
+
+All three mean the same thing operationally: omit the cursor and start a new
+page. See [registry-cursor.md](registry-cursor.md) for the token format.
+
 ## Coverage
 
 - [`mcp/src/errorCodes.test.ts`](../mcp/src/errorCodes.test.ts) — the catalog's
   own invariants, local and HTTP classification, and the failure payload
+- [`mcp/src/registryErrorMap.test.ts`](../mcp/src/registryErrorMap.test.ts) —
+  the versioned registry error map: exhaustiveness against the TypeScript
+  bindings, discriminant agreement, valid MV\_ codes, and stable messages
+
+## Registry contract errors
+
+On-chain failures from the `vault-registry` contract arrive as
+`Error(Contract, #N)` where `N` is the numeric discriminant. These are
+surfaced as `MV_CONTRACT_ERROR` in the general case, but the MCP server also
+carries a versioned mapping (`REGISTRY_ERROR_MAP` in
+[`mcp/src/errorCodes.ts`](../mcp/src/errorCodes.ts)) from each discriminant
+name to a stable `MV_` code and a human-readable message SDKs can present
+verbatim.
+
+The mapping is checked against the TypeScript bindings
+(`@mindvault/registry-client`'s `Errors` table) by
+`mcp/src/registryErrorMap.test.ts`. When the contract adds new error codes,
+updating the bindings causes the test to fail, prompting a map update.
+
+Version: `REGISTRY_ERROR_MAP_VERSION = 1`. The version increments only when an
+existing entry's `code` or `message` changes in a breaking way; adding entries
+is non-breaking.

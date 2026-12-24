@@ -64,6 +64,18 @@ need to worry about case or surrounding whitespace:
 When you read a resource back, `resource.tags` already holds the normalized
 values, so comparing them against your input string is safe.
 
+### Atomic tag replacement
+
+`set_tags` replaces a resource's tag set in one validated call. The whole
+requested set is normalized and checked against every rule above, together with
+the caller's authorization and the resource's lifecycle state, before the
+resource or its tag index is written; a rejected call leaves the resource, its
+`TagIndex` entries and every tag search unchanged. The index is then updated
+from the normalized difference in a single pass: the resource is removed only
+from tags it drops and added only to tags it gains, so a tag kept across the
+replacement keeps the resource's original position in `list_by_tag` insertion
+order. Tag popularity counters are not changed.
+
 ### Tag popularity
 
 `top_tags(limit)` returns `TagPopularity { tag, count }` entries sorted by
@@ -120,9 +132,15 @@ first day, any touch resets the entry to a full ~30 days.
   `set_tags`, `set_listed`, `transfer_ownership`, `record_payment` and the rest
   all extend the entries they write, so an actively-maintained resource is never
   archived.
-- **Reads bump too.** `get`, `get_owner`, `exists_many`, `list`, `list_by_tag`
-  and `get_payment_receipt` extend the entries they return. A resource that is
-  merely popular stays alive without its creator doing anything.
+- **Most reads bump too.** `get_many`, `get_owner_many`, `exists_many`,
+  `list`, `list_by_tag`, `get_payment_receipt` and `payment_receipt_page` extend
+  the entries they return, so a resource that is merely popular stays alive
+  without its creator doing anything. Single-id `get` and `get_owner` do
+  **not** bump, and the list calls do not bump the `TagIndex` /
+  `CreatorResources` entries they read from — see
+  [`docs/contract-ttl-lifecycle.md`](../../../docs/contract-ttl-lifecycle.md)
+  for the full table and the operator runbook. `get_many` validates every id
+  before any bump, so an invalid id leaves TTLs and events unchanged.
 - **A cold resource has ~30 days.** An entry that is neither read nor written
   for `BUMP_AMOUNT` ledgers is archived and stops resolving.
 - **A creator can top up on demand.** `extend_resource_ttl(creator, id)` bumps a
@@ -150,7 +168,7 @@ questions. Read both with one call:
 stellar contract invoke --id $CONTRACT --rpc-url $RPC \
   --network-passphrase "Test SDF Network ; September 2015" \
   -- contract_version
-# { "crate_version": "0.0.0", "resource_schema_version": 6 }
+# { "crate_version": "0.0.0", "resource_schema_version": 7 }
 ```
 
 | Field                     | Source                    | Changes when                                                           |
@@ -169,16 +187,16 @@ the ledger states the shape it was written in without a second call.
 ### `Resource` schema history
 
 The recorded schema changes are: **v2** added `tags`, **v4** added
-`dispute_flag`, and **v6** added `metadata_frozen_at`. The changes behind v1,
-v3 and v5 were never written down. Any future bump should add a row here,
-naming the field that changed:
+`dispute_flag`, **v6** added `metadata_frozen_at`, and **v7** added
+`royalty_recipient`. The changes behind v1, v3 and v5 were never written down.
+Any future bump should add a row here, naming the field that changed:
 
-| Schema version | Change                                                                  |
-| -------------- | ----------------------------------------------------------------------- |
-| 2              | Added `tags` — discovery labels, normalized to lowercase.               |
-| 4              | Added `dispute_flag` — moderator dispute state.                         |
-| 6              | Current value of `RESOURCE_SCHEMA_VERSION`.                             |
-| 6              | Added `metadata_frozen_at`; current value of `RESOURCE_SCHEMA_VERSION`. |
+| Schema version | Change                                                                 |
+| -------------- | ---------------------------------------------------------------------- |
+| 2              | Added `tags` — discovery labels, normalized to lowercase.              |
+| 4              | Added `dispute_flag` — moderator dispute state.                        |
+| 6              | Added `metadata_frozen_at` — ledger sequence of the metadata freeze.   |
+| 7              | Added `royalty_recipient`; current value of `RESOURCE_SCHEMA_VERSION`. |
 
 ### What is and is not a breaking change
 

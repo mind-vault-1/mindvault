@@ -15,6 +15,7 @@ import {
   inferNetworkFromX402,
   validateNetworkConfig,
   X402_NETWORK_IDS,
+  type RegistryInfo,
 } from "./index.js";
 
 /**
@@ -143,6 +144,24 @@ describe("generated bindings (drift guard)", () => {
     48: "DuplicateTxHash",
     49: "FeeConfigNotSet",
     50: "AdminNominationExpired",
+    51: "InvalidMetadataPointers",
+    52: "AdminAlreadySet",
+    53: "RecoveryAdminNotSet",
+    54: "UnsupportedResourceSchema",
+    55: "RevisionOverflow",
+    56: "RoleCapacityReached",
+    57: "UnclaimedFees",
+    58: "LeaseFeeConfigConflict",
+    59: "InvalidMaintenanceReason",
+    60: "PendingVerifierRotationNotSet",
+    61: "PendingVerifierRotationAlreadySet",
+    62: "VerifierRotationExpired",
+    63: "InvalidPaymentMemo",
+    64: "InvalidFlagResolutionWindow",
+    65: "FlagNotOverdue",
+    66: "RefundReasonHashTooLong",
+    67: "InvalidAddress",
+    68: "StaleRevision",
   };
   // The full set of contract methods consumers call, mirroring the contract's
   // METHOD_SCHEMA. Adding, removing or renaming a contract function changes
@@ -157,61 +176,106 @@ describe("generated bindings (drift guard)", () => {
     "admin",
     "anchor_purchase_receipt",
     "attempt_anchor_purchase_receipt",
+    "bootstrap_dual_admin",
+    "buy_lease",
+    "cancel_admin_nomination",
     "cancel_transfer",
+    "check_tag_index",
+    "claim_fees",
+    "compute_attestation_hash",
     "contract_version",
     "count",
+    "creator_earnings_estimate",
     "creator_listed_count",
     "creator_resource_count",
+    "creator_resource_state_count",
     "delist",
     "emergency_delist",
     "exists",
     "exists_many",
+    "export_page",
     "extend_resource_ttl",
     "flag_details",
+    "flag_resolution_window",
     "flag_resource",
+    "force_resolve_flag",
     "freeze_metadata",
     "freeze_resource",
     "get",
+    "get_accrued_fees",
+    "get_anchor_attempts",
     "get_anchor_failure",
     "get_attestation_hash",
     "get_fee_config",
     "get_fee_destination",
+    "get_flag_deadline",
     "get_flag_reason_hash",
+    "get_lease",
     "get_many",
     "get_memo_hash",
+    "get_metadata_pointers",
     "get_owner",
     "get_owner_many",
     "get_payment",
+    "get_payment_memo",
     "get_payment_receipt",
     "get_purchase_receipt",
+    "get_refund",
+    "get_refund_deadline",
+    "get_refunded_amount",
+    "get_remaining_refundable",
     "get_resource_state",
+    "get_resource_states",
+    "get_revision",
     "get_terms_hash",
+    "get_verifier_status_history",
     "initialize_network",
+    "is_flag_overdue",
     "is_flagged",
     "is_moderator",
     "is_paused",
+    "is_payment_paused",
     "is_settler",
     "is_verifier",
+    "lease_is_active",
+    "lease_price",
     "list",
     "list_by_creator",
+    "list_by_creator_page",
+    "list_by_creator_page_filtered",
     "list_by_dispute_status",
+    "list_by_dispute_status_page",
+    "list_by_state",
     "list_by_tag",
+    "list_by_tag_page",
     "list_by_verification_status",
     "list_listed",
+    "list_listed_page",
     "list_page",
     "listed_count",
+    "maintenance_status",
+    "migrate_resource",
     "network_id",
     "nominate_new_admin",
     "open_dispute",
     "override_purchase_receipt_anchor",
     "pause_until",
+    "payment_pause_until",
+    "payment_receipt_page",
     "pending_admin",
     "pending_admin_expiry",
     "propose_transfer",
     "reactivate_resource",
+    "record_admin_refund",
     "record_anchor_failure",
+    "record_creator_refund",
+    "record_lease",
     "record_payment",
     "record_payment_idempotent",
+    "record_payment_with_memo",
+    "recover_admin",
+    "recovery_admin",
+    "refund_window",
     "register",
     "register_batch",
     "register_with_hash",
@@ -223,39 +287,69 @@ describe("generated bindings (drift guard)", () => {
     "repair_index",
     "repair_tag_index",
     "resolve_dispute",
+    "resource_schema_version",
     "retry_anchor_purchase_receipt",
+    "revoke_lease",
+    "role_inventory_page",
     "rotate_verifier",
+    "search_by_tag_prefix",
     "set_fee_config",
     "set_fee_destination",
     "set_fee_recipient",
     "set_flag_reason_hash",
+    "set_flag_resolution_window",
     "set_listed",
+    "set_listed_many",
+    "set_maintenance_status",
+    "set_metadata_pointers",
     "set_paused",
     "set_paused_until",
+    "set_payment_paused",
+    "set_payment_paused_until",
     "set_price",
     "set_price_many",
+    "set_recovery_admin",
+    "set_refund_window",
+    "set_registry_terms_hash",
     "set_royalty_recipient",
     "set_tags",
-    "top_tags",
     "set_terms_hash",
     "set_verification_status",
+    "settle_lease",
     "settle_payment",
+    "simulate_record_payment",
+    "state_digest",
+    "tombstone_history",
     "tombstone_resource",
+    "top_tags",
     "transfer_ownership",
+    "transfer_ownership_with_terms",
     "unflag_resource",
     "update_metadata",
-    "list_listed_page",
-    "list_by_dispute_status_page",
-    "list_by_creator_page",
-    "list_by_tag_page",
-    "get_anchor_attempts",
-    "buy_lease",
-    "record_lease",
-    "settle_lease",
-    "revoke_lease",
-    "get_lease",
-    "lease_is_active",
-    "lease_price",
+    "update_metadata_at_revision",
+    "update_metadata_many",
+    "verify_attestation_hash",
+    "accept_verifier_rotation",
+    "cancel_verifier_rotation",
+    "check_lease_renewal_eligibility",
+    "extend_lease",
+    "get_anchor_status",
+    "get_royalty_opt_out",
+    "is_payment_fully_refunded",
+    "lease_quote",
+    "list_holder_leases",
+    "pending_verifier_rotation",
+    "preview_fee_split",
+    "propose_verifier_rotation",
+    "record_admin_refund_with_reason",
+    "record_creator_refund_reason",
+    "renew_lease",
+    "set_royalty_opt_out",
+    "verifier_key_history",
+    "get_lease_statuses",
+    "get_metadata_schema_id",
+    "migration_compatibility_report",
+    "set_metadata_schema_id",
   ];
 
   it("re-exports the generated Client and Errors", () => {
@@ -288,6 +382,25 @@ describe("generated bindings (drift guard)", () => {
     }
 
     expect(typeof listResources).toBe("function");
+  });
+
+  it("exposes role_capability_version on RegistryInfo for capability detection", () => {
+    // Compile-time + runtime check that the bindings' RegistryInfo carries the
+    // role capability version clients use to detect optional role methods
+    // (e.g. role_inventory_page) before invoking them.
+    const info: RegistryInfo = {
+      name: "mindvault-vault-registry",
+      version: "0.1.0",
+      resource_schema_version: 7,
+      network_id: Buffer.alloc(32),
+      role_capability_version: 1,
+    };
+    expect(info.role_capability_version).toBe(1);
+    expect(typeof info.role_capability_version).toBe("number");
+  });
+
+  it("exposes role_inventory_page in the generated method set", () => {
+    expect(EXPECTED_METHODS).toContain("role_inventory_page");
   });
 });
 
@@ -336,6 +449,60 @@ describe("getAttestationHash", () => {
         resourceId: "res1",
       }),
     ).rejects.toThrow("does not expose get_attestation_hash");
+  });
+});
+
+/**
+ * The contract spec entry for `name`, read off the client's own spec.
+ *
+ * The generated client builds its methods from the spec, so the spec is where
+ * a renamed or re-ordered argument shows up first.
+ */
+function specFunc(client: Client, name: string) {
+  const spec = (
+    client as unknown as {
+      spec: {
+        funcs: () => Array<{
+          name: () => Uint8Array;
+          inputs: () => Array<{ name: () => Uint8Array }>;
+        }>;
+      };
+    }
+  ).spec;
+  return spec.funcs().find((f) => Buffer.from(f.name()).toString("utf8") === name);
+}
+
+/** The argument names of a spec function, in declaration order. */
+function specArgNames(fn: { inputs: () => Array<{ name: () => Uint8Array }> }): string[] {
+  return fn.inputs().map((a) => Buffer.from(a.name()).toString("utf8"));
+}
+
+describe("on-chain listing methods", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const contractId = networks.testnet.defaultRegistryContractId!;
+  const rpcUrl = networks.testnet.sorobanRpcUrl;
+
+  it("exposes the filtered creator page and the tag-prefix search", () => {
+    const client = createRegistryClient({ contractId, rpcUrl });
+    expect(typeof client.list_by_creator_page_filtered).toBe("function");
+    expect(typeof client.search_by_tag_prefix).toBe("function");
+  });
+
+  it("carries the creator, cursor, limit and filters in the contract spec", () => {
+    const client = createRegistryClient({ contractId, rpcUrl });
+    const fn = specFunc(client, "list_by_creator_page_filtered");
+    expect(fn).toBeDefined();
+    expect(specArgNames(fn!)).toEqual(["creator", "cursor", "limit", "listed", "state"]);
+  });
+
+  it("carries the prefix, cursor and limit in the contract spec", () => {
+    const client = createRegistryClient({ contractId, rpcUrl });
+    const fn = specFunc(client, "search_by_tag_prefix");
+    expect(fn).toBeDefined();
+    expect(specArgNames(fn!)).toEqual(["prefix", "cursor", "limit"]);
   });
 });
 

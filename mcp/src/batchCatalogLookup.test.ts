@@ -10,7 +10,7 @@
 import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IntegrationHarness } from "./integrationHarness.js";
 
 // Isolate state persistence from the developer machine and pin the network
@@ -20,25 +20,24 @@ const harnessHome = mkdtempSync(join(tmpdir(), "mindvault-mcp-batch-"));
 process.env.HOME = harnessHome;
 process.env.USERPROFILE = harnessHome;
 
-const { server } = await import("./index.js");
-const { _clearCatalogCache, recordPreviewSnapshot } = await import("./catalogCache.js");
+const { preview, server } = await import("./index.js");
+const { _clearCatalogCache } = await import("./catalogCache.js");
 const { startIntegrationHarness } = await import("./integrationHarness.js");
 
 function mockResponse(data: unknown, ok = true, status = 200): Response {
   const body = JSON.stringify(data);
-  return {
-    ok,
+  return new Response(body, {
     status,
     statusText: ok ? "OK" : "Error",
-    text: () => Promise.resolve(body),
-    json: () => Promise.resolve(data),
-    headers: new Headers({ "content-type": "application/json" }),
-  } as Response;
+    headers: { "content-type": "application/json" },
+  });
 }
 
 interface BatchItem {
   id: string;
   found: boolean;
+  status: "found" | "not_found" | "cached";
+  reason: "live" | "not_found" | "offline_snapshot";
   title: string | null;
   price: string | number | null;
   verificationStatus: string | null;
@@ -118,6 +117,12 @@ describe("mindvault_batch_catalog_lookup", () => {
     expect(tool.outputSchema).toBeDefined();
   });
 
+  async function primePreview(id: string, meta: unknown) {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    fetch.mockImplementationOnce(async () => mockResponse(meta));
+    await preview(id);
+  }
+
   describe("happy path", () => {
     beforeEach(() => {
       vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
@@ -135,6 +140,8 @@ describe("mindvault_batch_catalog_lookup", () => {
       expect(out.items.map((i) => i.id)).toEqual(["res-001", "res-002"]);
       for (const item of out.items) {
         expect(item.found).toBe(true);
+        expect(item.status).toBe("found");
+        expect(item.reason).toBe("live");
         expect(item.title).toBeTruthy();
         expect(item.accessUrl).toBeTruthy();
       }
@@ -171,6 +178,8 @@ describe("mindvault_batch_catalog_lookup", () => {
         const url = String(input);
         const id = url.split("/resources/")[1]?.split("/")[0];
         if (id === "res-001") return Promise.resolve(mockResponse({ ...CATALOG_ITEM, id }));
+        if (id === "stale-id")
+          return Promise.resolve(mockResponse({ error: "unavailable" }, false, 503));
         return Promise.resolve(mockResponse({ error: "not found" }, false, 404));
       });
     });
@@ -181,19 +190,25 @@ describe("mindvault_batch_catalog_lookup", () => {
       expect(out.missing).toEqual(["missing-id"]);
       const miss = out.items.find((i) => i.id === "missing-id");
       expect(miss?.found).toBe(false);
+      expect(miss?.status).toBe("not_found");
+      expect(miss?.reason).toBe("not_found");
       expect(miss?.title).toBeNull();
       const hit = out.items.find((i) => i.id === "res-001");
       expect(hit?.found).toBe(true);
+      expect(hit?.status).toBe("found");
+      expect(hit?.reason).toBe("live");
       // A live-answered batch carries no staleness notice even with a miss.
       expect(out.notice).toBeNull();
     });
 
     it("serves an id's last snapshot when its read fails while the API is up", async () => {
-      recordPreviewSnapshot("stale-id", { ...CATALOG_ITEM, id: "stale-id", title: "Cached One" });
+      await primePreview("stale-id", { ...CATALOG_ITEM, id: "stale-id", title: "Cached One" });
       const out = await callBatchStructured(harness, ["res-001", "stale-id"]);
       expect(out.foundCount).toBe(2);
       const cached = out.items.find((i) => i.id === "stale-id");
       expect(cached?.found).toBe(true);
+      expect(cached?.status).toBe("cached");
+      expect(cached?.reason).toBe("offline_snapshot");
       expect(cached?.title).toBe("Cached One");
       // The notice names exactly the ids served from cache, not the batch.
       expect(out.notice).toContain("Offline catalog snapshot served");
@@ -241,18 +256,22 @@ describe("mindvault_batch_catalog_lookup", () => {
     });
 
     it("serves labelled cached snapshots when the API is unreachable", async () => {
-      recordPreviewSnapshot("cached-1", cachedItem);
+      await primePreview("cached-1", cachedItem);
       const out = await callBatchStructured(harness, ["cached-1"]);
       expect(out.foundCount).toBe(1);
       expect(out.items[0].title).toBe("Cached Resource");
+      expect(out.items[0].status).toBe("cached");
+      expect(out.items[0].reason).toBe("offline_snapshot");
       expect(out.notice).toContain("Offline catalog snapshot served");
     });
 
     it("mixes misses with cached hits instead of failing the batch", async () => {
-      recordPreviewSnapshot("cached-1", cachedItem);
+      await primePreview("cached-1", cachedItem);
       const out = await callBatchStructured(harness, ["cached-1", "never-cached-id"]);
       expect(out.foundCount).toBe(1);
       expect(out.missing).toEqual(["never-cached-id"]);
+      expect(out.items.find((i) => i.id === "never-cached-id")?.status).toBe("not_found");
+      expect(out.items.find((i) => i.id === "never-cached-id")?.reason).toBe("not_found");
       expect(out.notice).toContain("Offline catalog snapshot served");
     });
 
@@ -265,7 +284,7 @@ describe("mindvault_batch_catalog_lookup", () => {
     });
 
     it("refetch: true refuses to serve cache when the API is down", async () => {
-      recordPreviewSnapshot("cached-1", cachedItem);
+      await primePreview("cached-1", cachedItem);
       const result = await harness.callTool("mindvault_batch_catalog_lookup", {
         resourceIds: ["cached-1"],
         refetch: true,

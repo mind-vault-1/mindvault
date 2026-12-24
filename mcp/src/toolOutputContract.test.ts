@@ -15,14 +15,24 @@
  * logged by tool name and schema path without the payload, and sent as an
  * `isError` result that still validates.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
+import { queryAuditLogTool } from "./auditQuery.js";
+import { previewPublishBatch } from "./publishBatchPreview.js";
 import { debugBundleTool } from "./debugBundle.js";
+import {
+  DEFAULT_DEPLOYMENT_MANIFESTS,
+  buildDeploymentVerificationReport,
+} from "./deploymentVerification.js";
+import { onchainPreflightTool } from "./onchainPreflight.js";
+import { migrationPreviewTool } from "./stateMigrationPreview.js";
+import { supportBundleTool } from "./supportBundle.js";
 import { dryRunBuy, dryRunOnchain, dryRunPublish } from "./dryRun.js";
 import { mapTransportError, troubleshootingHint } from "./errorMapping.js";
 import { createMetricsRecorder } from "./metrics.js";
@@ -34,8 +44,10 @@ import {
   mockPendingTransfer,
   mockPublishBatch,
   mockRegistryCount,
+  mockRegistryCreatorPage,
   mockRegistryList,
   mockRegistryLookup,
+  mockRegistryTagSearch,
   mockSetListed,
   mockSetPrice,
   mockTransferOwnership,
@@ -58,6 +70,7 @@ import {
   recordPurchase,
 } from "./purchaseHistory.js";
 import { exportReceiptsTool } from "./receipts.js";
+import { spendingSummaryTool } from "./spendingSummary.js";
 import { createMindVaultServer } from "./serverFactory.js";
 import { normalizeToolResult, type ToolOutcome } from "./toolResult.js";
 import { hasOutputSchema } from "./toolSurface.js";
@@ -82,6 +95,10 @@ beforeAll(() => {
     txHash: TX,
     receiptRef: "x402:mock",
   });
+  writeFileSync(
+    join(stateDir, "audit.jsonl"),
+    `${JSON.stringify({ timestamp: "2026-01-01T00:00:00Z", toolName: "browse", status: "success" })}\n`,
+  );
 });
 
 afterAll(() => {
@@ -106,9 +123,37 @@ const SUCCESS_OUTCOMES: Record<string, () => ToolOutcome> = {
   mindvault_set_listed: () => mockSetListed("mock-1", false),
   mindvault_publish_batch: () =>
     mockPublishBatch([{ title: "One", price: "1", externalUrl: "https://example.com/1" }]),
+  mindvault_publish_batch_preview: () =>
+    previewPublishBatch({
+      items: [{ title: "One", price: "1.00", externalUrl: "https://example.com/1" }],
+    }),
   mindvault_registry_lookup: () => mockRegistryLookup("mock-1", CONTRACT, ADDRESS),
+  mindvault_contract_event_history: () => ({
+    text: 'Contract event history for resource "mock-1" (contract CTEST).',
+    structured: {
+      resourceId: "mock-1",
+      contractId: "CTEST",
+      events: [
+        {
+          id: "event-1",
+          ledger: 123,
+          ledgerClosedAt: null,
+          txHash: "abc",
+          topic: ["register", "mock-1"],
+          value: { id: "mock-1" },
+        },
+      ],
+      scanned: 1,
+      cursor: null,
+      hasMore: false,
+      notice: null,
+    },
+  }),
   mindvault_registry_list: () => mockRegistryList(0, 10, CONTRACT, ADDRESS),
   mindvault_registry_count: () => mockRegistryCount(undefined, CONTRACT),
+  mindvault_registry_creator_page: () =>
+    mockRegistryCreatorPage(ADDRESS, undefined, 20, undefined, undefined, CONTRACT),
+  mindvault_registry_tag_search: () => mockRegistryTagSearch("dat", 0, 20, CONTRACT),
   mindvault_verify_attestation: () =>
     mockVerifyAttestation("mock1", "mock-attestation-1", CONTRACT),
   mindvault_buy_lease: () => mockBuyLease("mock-1", "day", false),
@@ -128,6 +173,7 @@ const SUCCESS_OUTCOMES: Record<string, () => ToolOutcome> = {
     json(dryRunOnchain("register_onchain" as any, "mock-1", NETWORK, BASE, true, true)),
   mindvault_purchase_history: () => purchaseHistoryTool({}),
   mindvault_export_receipts: () => exportReceiptsTool({}),
+  mindvault_spending_summary: () => spendingSummaryTool({}, { profile: "default" }),
   mindvault_publish_status: () =>
     json(
       buildPublishStatusSnapshot(
@@ -139,8 +185,207 @@ const SUCCESS_OUTCOMES: Record<string, () => ToolOutcome> = {
         { polled: false, attempts: 1, timedOut: false },
       ),
     ),
+  mindvault_verify_publisher: () =>
+    json({
+      walletAddress: ADDRESS,
+      registered: true,
+      publisherId: "pub-1",
+      name: "Agent",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      credentialPresent: true,
+      credentialStatus: "ready",
+      message: "Publisher is registered and the active profile credential matches this wallet.",
+    }),
+  mindvault_subscribe_resource: () =>
+    json({
+      resourceId: "mock-1",
+      title: "Test Resource",
+      price: "5.00",
+      verificationStatus: "verified",
+      listed: true,
+      changes: [],
+      polled: false,
+      attempts: 1,
+      settled: false,
+      timedOut: false,
+      resumed: false,
+      lastDetectedAt: 0,
+      cursor: "cursor-token",
+      message: "Single check completed.",
+    }),
   mindvault_metrics: () => json(createMetricsRecorder(true, 1000).snapshot()),
   mindvault_debug_bundle: () => debugBundleTool({}, new Date(0)),
+  mindvault_onchain_preflight: () => onchainPreflightTool({}),
+  mindvault_explain_error_code: () =>
+    json({
+      code: 999,
+      name: null,
+      known: false,
+      description: null,
+      category: null,
+      retry: null,
+      nextSteps: "Check the deployed registry version.",
+      knownCodes: [],
+    }),
+  mindvault_rpc_health: () =>
+    json({
+      profile: "testnet",
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      sorobanRpcUrl: "https://soroban-testnet.stellar.org",
+      allOk: true,
+      endpoints: [
+        {
+          name: "horizon",
+          url: "https://horizon-testnet.stellar.org",
+          ok: true,
+          latencyMs: 10,
+          networkId: null,
+          message: "Healthy",
+        },
+      ],
+      summary: "RPC endpoints are healthy.",
+    }),
+  mindvault_verify_receipt: () =>
+    json({
+      schema: "mindvault.receipt-verification/v1",
+      outcome: "valid",
+      valid: true,
+      fields: {
+        amount: {
+          field: "amount",
+          outcome: "valid",
+          value: "1.5",
+          expected: "1.5",
+          code: "ok",
+          message: "ok",
+        },
+        currency: {
+          field: "currency",
+          outcome: "valid",
+          value: "USDC",
+          expected: "USDC",
+          code: "ok",
+          message: "ok",
+        },
+        txHash: {
+          field: "txHash",
+          outcome: "valid",
+          value: TX,
+          expected: TX,
+          code: "ok",
+          message: "ok",
+        },
+        network: {
+          field: "network",
+          outcome: "valid",
+          value: NETWORK,
+          expected: NETWORK,
+          code: "ok",
+          message: "ok",
+        },
+        resourceId: {
+          field: "resourceId",
+          outcome: "valid",
+          value: "mock-1",
+          expected: "mock-1",
+          code: "ok",
+          message: "ok",
+        },
+      },
+      issues: [],
+      summary: "Receipt is valid.",
+    }),
+  mindvault_prepare_ownership_transfer: () =>
+    json({
+      resourceId: "mock-1",
+      newCreator: ADDRESS,
+      unsignedXdr: "AAAA",
+      networkPassphrase: "Test SDF Network ; September 2015",
+    }),
+  mindvault_state_diagnostics: () =>
+    json({
+      status: "ok",
+      stateFile: join(stateDir, "state.json"),
+      reason: null,
+      detail: null,
+      position: null,
+      quarantinePath: null,
+      writesBlocked: false,
+      detectedAt: null,
+      backups: [],
+      quarantinedFiles: [],
+      nextSteps: [],
+    }),
+  mindvault_cache_chain_diff: () =>
+    json({
+      context: {
+        profile: "default",
+        network: "testnet",
+        contractId: CONTRACT,
+        apiOrigin: BASE,
+        rpcUrl: "https://soroban-testnet.stellar.org",
+      },
+      cache: {
+        snapshotCount: 1,
+        cachedResourceCount: 1,
+        oldestSnapshotAt: "2026-01-01T00:00:00.000Z",
+        newestSnapshotAt: "2026-01-01T00:00:00.000Z",
+      },
+      requested: null,
+      compared: 1,
+      truncated: false,
+      counts: {
+        in_sync: 1,
+        drift: 0,
+        missing_onchain: 0,
+        missing_in_cache: 0,
+        not_found: 0,
+        lookup_failed: 0,
+      },
+      verdict: "in_sync",
+      results: [],
+      nextSteps: [],
+    }),
+  mindvault_upstream_health: () =>
+    json({
+      profile: "testnet",
+      expectedNetworkPassphrase: "Test SDF Network ; September 2015",
+      timeoutMs: 5000,
+      verdict: "healthy",
+      counts: { ok: 1, degraded: 0, down: 0, not_configured: 0, skipped: 0 },
+      upstreams: [],
+      summary: "Upstreams are healthy.",
+    }),
+  mindvault_verify_deployment: () => {
+    const manifest = DEFAULT_DEPLOYMENT_MANIFESTS.testnet!;
+    const passphrase = "Test SDF Network ; September 2015";
+    return json(
+      buildDeploymentVerificationReport({
+        configured: {
+          network: manifest.network,
+          contractId: manifest.contractId,
+          rpcUrl: "https://soroban-testnet.stellar.org",
+          networkPassphrase: passphrase,
+        },
+        expected: manifest,
+        observed: {
+          contractId: manifest.contractId,
+          networkPassphrase: passphrase,
+          networkId: createHash("sha256").update(passphrase).digest("hex"),
+          registryName: "mindvault-vault-registry",
+          crateVersion: manifest.crateVersion,
+          resourceSchemaVersion: manifest.resourceSchemaVersion,
+          wasmHash: manifest.wasmHash,
+        },
+        mode: "mock",
+      }),
+    );
+  },
+  mindvault_migration_preview: () => migrationPreviewTool({}),
+  mindvault_support_bundle: () =>
+    supportBundleTool({ incidentId: "mv-01hq7x9k2m4p6r8t0v2w4y6a8c", auditLines: 25 }),
+  mindvault_query_audit_log: () =>
+    queryAuditLogTool({}, { MINDVAULT_AUDIT_LOG_FILE: join(stateDir, "audit.jsonl") }),
 
   // ── Payloads in the shape the network-backed handlers build ────────────
   mindvault_setup_wallet: () => json({ profile: "default", address: ADDRESS, persisted: true }),
@@ -157,6 +402,135 @@ const SUCCESS_OUTCOMES: Record<string, () => ToolOutcome> = {
       publisherRegistered: false,
       note: null,
     }),
+  mindvault_wallet_allowance: () =>
+    json({
+      profile: "default",
+      address: ADDRESS,
+      network: NETWORK,
+      networkPassphrase: "Test SDF Network ; September 2015",
+      asset: {
+        code: "USDC",
+        issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+        contractId: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+        decimals: 7,
+      },
+      balance: {
+        amount: "5.0000000",
+        asset: {
+          code: "USDC",
+          issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+          contractId: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+          decimals: 7,
+        },
+        network: NETWORK,
+        estimate: false,
+        label: "current USDC balance",
+        status: "funded",
+        source: "horizon",
+      },
+      estimatedPendingSpend: {
+        amount: "1.5000000",
+        asset: {
+          code: "USDC",
+          issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+          contractId: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+          decimals: 7,
+        },
+        network: NETWORK,
+        estimate: true,
+        label: "estimated pending spend",
+        count: 1,
+        purchases: [
+          {
+            resourceId: "mock-1",
+            amount: "1.5",
+            asset: {
+              code: "USDC",
+              issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+              contractId: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+              decimals: 7,
+            },
+            network: NETWORK,
+            timestamp: "1970-01-01T00:00:00.000Z",
+            receiptRef: null,
+            estimate: true,
+            status: "pending",
+          },
+        ],
+      },
+      paymentCeiling: {
+        amount: "10",
+        asset: {
+          code: "USDC",
+          issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+          contractId: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+          decimals: 7,
+        },
+        network: NETWORK,
+        estimate: false,
+        label: "configured automatic payment ceiling",
+        source: "default",
+        configured: false,
+      },
+      estimatedRemainingAllowance: {
+        amount: "3.5000000",
+        asset: {
+          code: "USDC",
+          issuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
+          contractId: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+          decimals: 7,
+        },
+        network: NETWORK,
+        estimate: true,
+        label: "estimated remaining automatic payment allowance",
+        basis: "min(configured payment ceiling, balance minus estimated pending spend)",
+      },
+      notes: ["Pending spend is estimated from local receipts."],
+      readOnly: true,
+      message: "USDC balance 5 on stellar:testnet.",
+    }),
+  mindvault_wallet_balances: () =>
+    json({
+      source: "horizon",
+      requestedAt: "1970-01-01T00:00:00.000Z",
+      platform: null,
+      agents: [
+        {
+          profile: "default",
+          address: ADDRESS,
+          active: true,
+          publisherRegistered: false,
+          xlmBalance: "10.0000000",
+          xlmReserve: "1.5000000",
+          xlmAvailable: "8.5000000",
+          usdcBalance: "5.0000000",
+          usdcStatus: "trustline",
+          note: null,
+        },
+      ],
+      count: 1,
+      statistics: { totalUsdc: "5.0000000", totalXlm: "10.0000000" },
+      message: "1 agent wallet checked.",
+    }),
+  mindvault_server_endpoints: () =>
+    json({
+      source: "openapi",
+      baseUrl: "https://example.com",
+      openapi: "3.1.0",
+      server: { title: "MindVault API", version: "1.0.0" },
+      endpointCount: 1,
+      operations: [
+        {
+          method: "GET",
+          path: "/health",
+          operationId: "health",
+          tags: ["ops"],
+          summary: "Liveness probe",
+        },
+      ],
+      paths: ["/health"],
+      message: "1 endpoint discovered.",
+    }),
   mindvault_use_profile: () =>
     json({ profile: "buyer", address: ADDRESS, publisherRegistered: null }),
   mindvault_list_profiles: () =>
@@ -164,6 +538,14 @@ const SUCCESS_OUTCOMES: Record<string, () => ToolOutcome> = {
       active: "default",
       profiles: [{ name: "default", address: ADDRESS, publisherRegistered: false, active: true }],
     }),
+  mindvault_export_profiles: () =>
+    json({
+      schema: "mindvault.profile-export",
+      version: 1,
+      activeProfile: "default",
+      profiles: [{ name: "default", network: "testnet", preferences: {} }],
+    }),
+  mindvault_import_profiles: () => json({ imported: ["default"] }),
   mindvault_browse: () =>
     json({
       items: [
@@ -177,9 +559,39 @@ const SUCCESS_OUTCOMES: Record<string, () => ToolOutcome> = {
         },
       ],
       notice: null,
+      cacheStatus: "live",
+      nextCursor: null,
       truncated: false,
     }),
-  mindvault_search: () => json({ items: [], notice: null, truncated: false }),
+  mindvault_search: () =>
+    json({ items: [], notice: null, cacheStatus: "live", nextCursor: null, truncated: false }),
+  mindvault_batch_catalog_lookup: () =>
+    json({
+      items: [
+        {
+          id: "mock-1",
+          found: true,
+          status: "found",
+          reason: "live",
+          title: "Intro",
+          price: "1.5",
+          verificationStatus: "verified",
+          resourceType: "link",
+          accessUrl: null,
+        },
+      ],
+      requested: 1,
+      foundCount: 1,
+      missing: [],
+      notice: null,
+      truncated: false,
+    }),
+  mindvault_preview_metadata_hash: () =>
+    json({
+      resourceId: "mock-1",
+      pointer: { source: null, present: false },
+      report: { present: false, valid: false, canonical: null, algorithm: null, reason: "missing" },
+    }),
   mindvault_preview: () =>
     json({
       id: "mock-1",
@@ -189,6 +601,7 @@ const SUCCESS_OUTCOMES: Record<string, () => ToolOutcome> = {
       type: "link",
       verificationStatus: "verified",
       accessUrl: null,
+      cacheStatus: "live",
     }),
   mindvault_agent_status: () => json({ status: "ok" }),
   mindvault_registry_info: () =>
@@ -200,16 +613,60 @@ const SUCCESS_OUTCOMES: Record<string, () => ToolOutcome> = {
       x402Network: NETWORK,
       resourceFields: ["id", "creator", "price", "metadata", "listed"],
       mainnetDiagnostics: "not on mainnet",
+      schemaVersion: {
+        detected: 7,
+        supported: [6, 7],
+        current: 7,
+        status: "supported",
+      },
     }),
   mindvault_network_profile: () =>
     json({
+      schema: "mindvault.network-profile/v1",
+      sections: ["network", "endpoints", "contracts", "policies", "diagnostics"],
       stellarNetwork: "testnet",
       x402Network: NETWORK,
       sorobanRpcUrl: "https://soroban-testnet.stellar.org",
       horizonUrl: "https://horizon-testnet.stellar.org",
       registryContractId: CONTRACT,
-      usdcContractId: null,
+      usdcContractId: CONTRACT,
+      timeouts: "http=12000ms",
+      retries: "attempts=3",
       warnings: [],
+      network: {
+        stellarNetwork: "testnet",
+        x402Network: { value: NETWORK, source: "preset_default" },
+        networkPassphrase: "Test SDF Network ; September 2015",
+      },
+      endpoints: {
+        baseUrl: { value: "https://mindvault.example.com", source: "preset_default" },
+        sorobanRpc: {
+          value: {
+            url: "https://soroban-testnet.stellar.org",
+            failoverUrls: ["https://soroban-testnet.stellar.org"],
+          },
+          source: "preset_default",
+        },
+        horizonUrl: {
+          value: "https://horizon-testnet.stellar.org",
+          source: "preset_default",
+        },
+        sponsoredAccountUrl: {
+          value: "https://mindvault.example.com/api/sponsored-account",
+          source: "preset_default",
+        },
+      },
+      contracts: {
+        registryContractId: { value: CONTRACT, source: "preset_default" },
+        usdcContractId: { value: CONTRACT, source: "preset_default" },
+      },
+      policies: {
+        readOnly: true,
+        mainnetMutationConfirmationRequired: false,
+        timeouts: "http=12000ms",
+        retries: "attempts=3",
+      },
+      diagnostics: [],
     }),
   mindvault_check_consistency: () =>
     json({
@@ -222,6 +679,23 @@ const SUCCESS_OUTCOMES: Record<string, () => ToolOutcome> = {
       missingInApi: [],
       missingInOnchain: [],
       summary: "consistent",
+    }),
+  mindvault_metadata_diff: () =>
+    json({
+      resourceId: "mock-1",
+      apiFound: true,
+      onchainFound: true,
+      onchainError: null,
+      fields: [
+        { field: "price", status: "match", api: "5.0000000 USDC", onchain: "5.0000000 USDC" },
+      ],
+      discrepancyCount: 0,
+      summary: "All compared fields match between the API catalog and the on-chain registry.",
+      apiSource: "https://mindvault.example.com",
+      onchainSource: CONTRACT,
+      network: "Test SDF Network ; September 2015",
+      x402Network: "stellar:testnet",
+      rpc: "https://soroban-testnet.stellar.org",
     }),
   mindvault_tx_status: () =>
     json({ status: "SUCCESS", hash: TX, ledger: 12, ledgerCloseTime: null }),

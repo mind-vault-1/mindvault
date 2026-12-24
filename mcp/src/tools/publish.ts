@@ -1,4 +1,5 @@
-import { createRegistryClient, Errors as RegistryErrors } from "@mindvault/registry-client";
+import { createLimitedRegistryClient } from "../upstreamStellar.js";
+import { Errors as RegistryErrors } from "@mindvault/registry-client";
 import type { BatchRegisterItem } from "@mindvault/registry-client";
 import {
   activeProfile,
@@ -21,6 +22,7 @@ import {
   STATE_FILE,
 } from "../runtime.js";
 import { insufficientFundsMessage } from "./registry.js";
+import { assertOnchainSetupReady } from "../onchainPreflight.js";
 import {
   isTimeoutError,
   mapHttpError,
@@ -36,6 +38,7 @@ import {
   mockSetListed,
   mockSetPrice,
   mockTransferOwnership,
+  mockPrepareOwnershipTransfer,
   mockUpdateMetadata,
   mockPublishBatch,
   mockAcceptTransfer,
@@ -56,8 +59,11 @@ import { usdcToStroops as toStroops } from "../usdcAmount.js";
 import {
   SubmittedTransactionUnconfirmed,
   signAndSendTracked,
+  submittedUnconfirmedResult,
   txStatusLookup,
+  type UnconfirmedReason,
 } from "../submittedTransaction.js";
+import { txPhaseFields } from "../txPhases.js";
 /**
  * Decimal USDC as on-chain stroops, throwing on an amount the shared converter
  * will not accept — a price that cannot be expressed exactly must not be
@@ -78,6 +84,9 @@ export async function register(
   email: string,
   walletAddress?: string,
 ): Promise<string> {
+  // Fail fast on a locally fatal on-chain config problem (missing/malformed
+  // contract ID, unrecognized network) before touching the network (#1054).
+  assertOnchainSetupReady();
   const wallet = requireWallet();
   const res = await jsonFetch(`${BASE_URL}/publishers`, {
     method: "POST",
@@ -109,6 +118,10 @@ export async function publish(args: {
       2,
     );
   }
+
+  // Dry runs stay offline; once the flow commits to on-chain work, fail fast
+  // on a locally fatal config problem (#1054).
+  assertOnchainSetupReady();
 
   const wallet = requireWallet();
   const apiKey = requireApiKey();
@@ -431,6 +444,9 @@ export async function registerOnchain(
   resourceId: string,
   onProgress?: (progress: number, total?: number, message?: string) => Promise<void>,
 ): Promise<string> {
+  // This flow signs and submits a Soroban transaction; fail fast on a locally
+  // fatal on-chain config problem before preparing it (#1054).
+  assertOnchainSetupReady();
   const wallet = requireWallet();
   const apiKey = requireApiKey();
   if (!resourceId) throw new Error("resourceId is required.");
@@ -531,7 +547,7 @@ export async function agentStatus(): Promise<string> {
 }
 
 function makeClient(publicKey: string) {
-  return createRegistryClient({
+  return createLimitedRegistryClient({
     contractId: REGISTRY_CONTRACT_ID,
     rpcUrl: SOROBAN_RPC_URL,
     networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -542,29 +558,52 @@ function makeClient(publicKey: string) {
 interface RegistryTx {
   signAndSend(input: {
     signTransaction: (xdr: string) => Promise<{ signedTxXdr: string }>;
+    watcher?: import("../submittedTransaction.js").SubmissionWatcher;
   }): Promise<{ sendTransactionResponse?: { hash?: string | null } | null } | undefined | null>;
 }
 
+/**
+ * Sign and submit a registry transaction, preserving the transaction hash if
+ * the RPC drops after submission (#1060).
+ *
+ * Returns `{ txHash, unconfirmed }`:
+ *   - `unconfirmed: false` — the transaction confirmed; `txHash` is its hash.
+ *   - `unconfirmed: true`  — the transaction was submitted but could not be
+ *     confirmed; `txHash` is the submitted hash. Callers must return a
+ *     `submittedUnconfirmedResult` instead of a success result so agents know
+ *     not to resubmit and can poll `mindvault_tx_status` instead.
+ *
+ * Both paths go through `signAndSendTracked` so the attempt cap and the
+ * submitted-hash invariant are enforced uniformly: manual and automatic anchor
+ * retry are both bounded by the SDK's own `maxAttempts`, and a resubmit after
+ * a confirmed-but-lost result never happens.
+ */
 async function signAndSendRegistryTx(
   resourceId: string,
   label: string,
   tx: RegistryTx,
   secretKey: string,
-): Promise<string | null> {
+): Promise<{ txHash: string | null; unconfirmed: SubmittedTransactionUnconfirmed | null }> {
   const { Keypair } = await import("@stellar/stellar-sdk");
   const keypair = Keypair.fromSecret(secretKey);
-  let sentTx;
   try {
-    sentTx = await tx.signAndSend({
-      signTransaction: async (xdr: string) => {
-        const { Transaction } = await import("@stellar/stellar-sdk");
-        const stellarTx = new Transaction(xdr, REGISTRY_NETWORK_PASSPHRASE);
-        assertTransactionFeeWithinCeiling({ feeStroops: stellarTx.fee });
-        stellarTx.sign(keypair);
-        return { signedTxXdr: stellarTx.toXDR() };
-      },
-    });
+    const { txHash } = await signAndSendTracked((watcher) =>
+      tx.signAndSend({
+        signTransaction: async (xdr: string) => {
+          const { Transaction } = await import("@stellar/stellar-sdk");
+          const stellarTx = new Transaction(xdr, REGISTRY_NETWORK_PASSPHRASE);
+          assertTransactionFeeWithinCeiling({ feeStroops: stellarTx.fee });
+          stellarTx.sign(keypair);
+          return { signedTxXdr: stellarTx.toXDR() };
+        },
+        watcher,
+      }),
+    );
+    return { txHash, unconfirmed: null };
   } catch (err: any) {
+    if (err instanceof SubmittedTransactionUnconfirmed) {
+      return { txHash: err.txHash, unconfirmed: err };
+    }
     throw mcpError(
       mapRegistryError({
         operation: `${label} submission failed for resource "${resourceId}"`,
@@ -572,8 +611,6 @@ async function signAndSendRegistryTx(
       }),
     );
   }
-  const txHash = sentTx?.sendTransactionResponse?.hash ?? null;
-  return txHash;
 }
 
 export async function updateMetadata(resourceId: string, metadata: string): Promise<string> {
@@ -616,10 +653,23 @@ export async function updateMetadata(resourceId: string, metadata: string): Prom
     );
   }
 
-  const txHash = await signAndSendRegistryTx(resourceId, "Update metadata", tx, wallet.secretKey);
+  const { txHash, unconfirmed } = await signAndSendRegistryTx(
+    resourceId,
+    "Update metadata",
+    tx,
+    wallet.secretKey,
+  );
+  if (unconfirmed) {
+    return JSON.stringify(
+      submittedUnconfirmedResult("Update metadata", resourceId, unconfirmed, { metadata }),
+      null,
+      2,
+    );
+  }
   return JSON.stringify(
     {
       status: "success",
+      ...txPhaseFields("settled"),
       resourceId,
       metadata,
       txHash,
@@ -670,10 +720,23 @@ export async function setPrice(resourceId: string, price: string): Promise<strin
     );
   }
 
-  const txHash = await signAndSendRegistryTx(resourceId, "Set price", tx, wallet.secretKey);
+  const { txHash, unconfirmed } = await signAndSendRegistryTx(
+    resourceId,
+    "Set price",
+    tx,
+    wallet.secretKey,
+  );
+  if (unconfirmed) {
+    return JSON.stringify(
+      submittedUnconfirmedResult("Set price", resourceId, unconfirmed, { price }),
+      null,
+      2,
+    );
+  }
   return JSON.stringify(
     {
       status: "success",
+      ...txPhaseFields("settled"),
       resourceId,
       price,
       txHash,
@@ -723,15 +786,23 @@ export async function transferOwnership(resourceId: string, newCreator: string):
     );
   }
 
-  const txHash = await signAndSendRegistryTx(
+  const { txHash, unconfirmed } = await signAndSendRegistryTx(
     resourceId,
     "Transfer ownership",
     tx,
     wallet.secretKey,
   );
+  if (unconfirmed) {
+    return JSON.stringify(
+      submittedUnconfirmedResult("Transfer ownership", resourceId, unconfirmed, { newCreator }),
+      null,
+      2,
+    );
+  }
   return JSON.stringify(
     {
       status: "success",
+      ...txPhaseFields("settled"),
       resourceId,
       newCreator,
       txHash,
@@ -774,6 +845,7 @@ export interface BatchPublishSummary {
    * (`onchainStatus: "submitted"`): how to check its outcome (#1060).
    */
   statusLookup?: ReturnType<typeof txStatusLookup>;
+  reason?: UnconfirmedReason;
 }
 
 /**
@@ -957,9 +1029,10 @@ export async function publishBatch(
   let txHash: string | null = null;
   let batchOnchainStatus = "skipped";
   let unconfirmed = false;
+  let unconfirmedReason: UnconfirmedReason | undefined;
 
   if (verifiedItems.length > 0) {
-    const client = createRegistryClient({
+    const client = createLimitedRegistryClient({
       contractId: REGISTRY_CONTRACT_ID,
       rpcUrl: SOROBAN_RPC_URL,
       networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
@@ -1030,6 +1103,7 @@ export async function publishBatch(
       txHash = err.txHash;
       batchOnchainStatus = "submitted";
       unconfirmed = true;
+      unconfirmedReason = err.reason;
     }
 
     // Update per-item onchain status from the batch result data. An
@@ -1081,6 +1155,7 @@ export async function publishBatch(
     txHash,
     items: results,
     ...(unconfirmed && txHash ? { statusLookup: txStatusLookup(txHash) } : {}),
+    ...(unconfirmedReason ? { reason: unconfirmedReason } : {}),
   };
 
   return JSON.stringify(summary, null, 2);
@@ -1126,10 +1201,23 @@ export async function setListed(resourceId: string, listed: boolean): Promise<st
     );
   }
 
-  const txHash = await signAndSendRegistryTx(resourceId, "Set listed", tx, wallet.secretKey);
+  const { txHash, unconfirmed } = await signAndSendRegistryTx(
+    resourceId,
+    "Set listed",
+    tx,
+    wallet.secretKey,
+  );
+  if (unconfirmed) {
+    return JSON.stringify(
+      submittedUnconfirmedResult("Set listed", resourceId, unconfirmed, { listed }),
+      null,
+      2,
+    );
+  }
   return JSON.stringify(
     {
       status: "success",
+      ...txPhaseFields("settled"),
       resourceId,
       listed,
       txHash,
@@ -1137,6 +1225,82 @@ export async function setListed(resourceId: string, listed: boolean): Promise<st
     null,
     2,
   );
+}
+
+/**
+ * Prepare an ownership transfer for a resource without submitting it on-chain (#1187).
+ * When an API key is configured, calls the MindVault API to prepare the transaction;
+ * otherwise builds the unsigned transaction directly from the registry client.
+ */
+export async function prepareOwnershipTransfer(
+  resourceId: string,
+  newCreator: string,
+): Promise<string> {
+  if (_isMock()) return mockPrepareOwnershipTransfer(resourceId, newCreator);
+
+  const apiKey = currentApiKey();
+  if (apiKey) {
+    const res = await jsonFetch(`${BASE_URL}/resources/${resourceId}/ownership/prepare`, {
+      method: "POST",
+      headers: { "x-api-key": apiKey },
+      body: JSON.stringify({ newCreator }),
+    });
+    if (!res.ok) {
+      throwHttpError({
+        operation: `Prepare ownership transfer failed for resource "${resourceId}"`,
+        source: "api",
+        status: res.status,
+        data: res.data,
+        credential: publisherCredential(),
+      });
+    }
+    return JSON.stringify(
+      {
+        resourceId,
+        newCreator,
+        unsignedXdr: res.data.unsignedXdr,
+        networkPassphrase: res.data.networkPassphrase ?? REGISTRY_NETWORK_PASSPHRASE,
+      },
+      null,
+      2,
+    );
+  }
+
+  const wallet = requireWallet();
+  const client = makeClient(wallet.publicKey);
+  try {
+    const tx = await (client as any).transfer_ownership(
+      { id: resourceId, new_creator: newCreator },
+      { simulate: false },
+    );
+    const unsignedXdr = typeof tx?.toXDR === "function" ? tx.toXDR() : String(tx);
+    return JSON.stringify(
+      {
+        resourceId,
+        newCreator,
+        unsignedXdr,
+        networkPassphrase: REGISTRY_NETWORK_PASSPHRASE,
+      },
+      null,
+      2,
+    );
+  } catch (err: any) {
+    if (isTimeoutError(err)) {
+      throw mcpError(
+        mapTransportError({
+          operation: `Prepare ownership transfer failed for resource "${resourceId}"`,
+          source: "soroban",
+          error: err,
+        }),
+      );
+    }
+    throw mcpError(
+      mapRegistryError({
+        operation: `Prepare ownership transfer failed for resource "${resourceId}"`,
+        message: err?.message || String(err),
+      }),
+    );
+  }
 }
 
 export async function acceptTransfer(resourceId: string): Promise<string> {
@@ -1179,10 +1343,23 @@ export async function acceptTransfer(resourceId: string): Promise<string> {
     );
   }
 
-  const txHash = await signAndSendRegistryTx(resourceId, "Accept transfer", tx, wallet.secretKey);
+  const { txHash, unconfirmed } = await signAndSendRegistryTx(
+    resourceId,
+    "Accept transfer",
+    tx,
+    wallet.secretKey,
+  );
+  if (unconfirmed) {
+    return JSON.stringify(
+      submittedUnconfirmedResult("Accept transfer", resourceId, unconfirmed),
+      null,
+      2,
+    );
+  }
   return JSON.stringify(
     {
       status: "success",
+      ...txPhaseFields("settled"),
       resourceId,
       txHash,
     },
@@ -1231,10 +1408,23 @@ export async function cancelTransfer(resourceId: string): Promise<string> {
     );
   }
 
-  const txHash = await signAndSendRegistryTx(resourceId, "Cancel transfer", tx, wallet.secretKey);
+  const { txHash, unconfirmed } = await signAndSendRegistryTx(
+    resourceId,
+    "Cancel transfer",
+    tx,
+    wallet.secretKey,
+  );
+  if (unconfirmed) {
+    return JSON.stringify(
+      submittedUnconfirmedResult("Cancel transfer", resourceId, unconfirmed),
+      null,
+      2,
+    );
+  }
   return JSON.stringify(
     {
       status: "success",
+      ...txPhaseFields("settled"),
       resourceId,
       txHash,
     },
