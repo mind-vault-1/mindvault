@@ -19,7 +19,7 @@ import {
   startIntegrationHarness,
   type IntegrationHarness,
 } from "./integrationHarness.js";
-import { checkOutput, successSchemaOf } from "./outputValidation.js";
+import { checkOutput, successSchemaOf, TOOL_ERROR_OUTPUT_SCHEMA } from "./outputValidation.js";
 
 // Activate mock fixtures and isolate state before the server module loads.
 process.env.MINDVAULT_MOCK = "1";
@@ -321,7 +321,7 @@ describe("MCP integration harness", () => {
     expect(harnessResultText(failure)).toMatch(/^Error:/);
     const errorContent = harnessStructuredContent(failure);
     expect(errorContent).toBeDefined();
-    expect(checkOutput(successSchemaOf(profileTool?.outputSchema)!, errorContent)).toEqual({
+    expect(checkOutput(TOOL_ERROR_OUTPUT_SCHEMA, errorContent)).toEqual({
       valid: true,
     });
     expect(errorContent).toHaveProperty("troubleshooting");

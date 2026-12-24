@@ -1312,3 +1312,81 @@ fn list_by_verification_status_reflects_changes_in_unscanned_slots() {
     assert_eq!(verified.items.len(), 1);
     assert_eq!(verified.items.get(0).unwrap().id, id2);
 }
+
+// ─── Admin nomination expiry edge cases (#1374) ────────────────────────────
+
+#[test]
+fn accept_admin_exactly_at_expiry_fails_and_clears_pending() {
+    let (env, _creator, admin, client) = setup_with_admin();
+    let candidate = Address::generate(&env);
+
+    env.ledger().set_sequence_number(100);
+    client.nominate_new_admin(&candidate);
+
+    let expiry = client
+        .pending_admin_expiry()
+        .expect("pending_admin_expiry should be set after nomination");
+    assert_eq!(expiry, 100 + ADMIN_NOMINATION_DURATION);
+
+    // Boundary: ledger sequence == expiry is treated as expired (>=).
+    env.ledger().set_sequence_number(expiry);
+    let res = client.try_accept_admin(&candidate);
+    assert_eq!(res, Err(Ok(Error::AdminNominationExpired)));
+    assert_eq!(client.admin(), Some(admin));
+    assert_eq!(client.pending_admin(), None);
+    assert_eq!(client.pending_admin_expiry(), None);
+}
+
+#[test]
+fn accept_admin_after_expiry_fails_and_clears_pending() {
+    let (env, _creator, admin, client) = setup_with_admin();
+    let candidate = Address::generate(&env);
+
+    env.ledger().set_sequence_number(100);
+    client.nominate_new_admin(&candidate);
+
+    let expiry = client
+        .pending_admin_expiry()
+        .expect("pending_admin_expiry should be set after nomination");
+
+    env.ledger().set_sequence_number(expiry + 10);
+    let res = client.try_accept_admin(&candidate);
+    assert_eq!(res, Err(Ok(Error::AdminNominationExpired)));
+    assert_eq!(client.admin(), Some(admin));
+    assert_eq!(client.pending_admin(), None);
+    assert_eq!(client.pending_admin_expiry(), None);
+}
+
+#[test]
+fn renominate_admin_after_expiry_replaces_stale_nomination() {
+    let (env, _creator, _admin, client) = setup_with_admin();
+    let first_candidate = Address::generate(&env);
+    let second_candidate = Address::generate(&env);
+
+    env.ledger().set_sequence_number(100);
+    client.nominate_new_admin(&first_candidate);
+
+    let first_expiry = client
+        .pending_admin_expiry()
+        .expect("pending_admin_expiry should be set after nomination");
+
+    // Advance past expiry without calling accept_admin, then nominate again.
+    let renominate_at = first_expiry + 1;
+    env.ledger().set_sequence_number(renominate_at);
+    client.nominate_new_admin(&second_candidate);
+
+    assert_eq!(client.pending_admin(), Some(second_candidate.clone()));
+    assert_eq!(
+        client.pending_admin_expiry(),
+        Some(renominate_at + ADMIN_NOMINATION_DURATION)
+    );
+
+    // Wait for the minimum gap and confirm the new candidate can accept.
+    env.ledger()
+        .set_sequence_number(renominate_at + ADMIN_NOMINATION_MIN_GAP);
+    client.accept_admin(&second_candidate);
+
+    assert_eq!(client.admin(), Some(second_candidate));
+    assert_eq!(client.pending_admin(), None);
+    assert_eq!(client.pending_admin_expiry(), None);
+}

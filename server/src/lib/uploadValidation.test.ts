@@ -4,6 +4,8 @@ import {
   normalizeMimeType,
   parseAllowedMimeTypes,
   validateUpload,
+  readImageDimensions,
+  validateThumbnailDimensions,
 } from "./uploadValidation.js";
 
 const PDF = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]); // %PDF-1.7
@@ -103,5 +105,126 @@ describe("validateUpload", () => {
     const result = validateUpload(PDF, "", allowed);
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.status).toBe(415);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Helpers for synthetic image buffers with known dimensions
+// ---------------------------------------------------------------------------
+
+function makePng(width: number, height: number): Buffer {
+  // Minimal PNG: 8-byte signature + IHDR chunk (13-byte data)
+  const buf = Buffer.alloc(24);
+  // PNG signature
+  buf[0] = 0x89;
+  buf[1] = 0x50;
+  buf[2] = 0x4e;
+  buf[3] = 0x47;
+  buf[4] = 0x0d;
+  buf[5] = 0x0a;
+  buf[6] = 0x1a;
+  buf[7] = 0x0a;
+  // IHDR: length (4 bytes) + "IHDR" (4 bytes) + width (4 bytes) + height (4 bytes)
+  buf.writeUInt32BE(13, 8);
+  buf.write("IHDR", 12, "ascii");
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  return buf;
+}
+
+function makeGif(width: number, height: number): Buffer {
+  // Minimal GIF header: "GIF89a" + width (LE u16) + height (LE u16)
+  const buf = Buffer.alloc(10);
+  buf.write("GIF89a", 0, "ascii");
+  buf.writeUInt16LE(width, 6);
+  buf.writeUInt16LE(height, 8);
+  return buf;
+}
+
+function makeJpeg(width: number, height: number): Buffer {
+  // Minimal synthetic JPEG: SOI + SOF0 marker with embedded dimensions.
+  // The JPEG parser scans from offset 2. We place SOF0 (0xFF 0xC0) there
+  // directly so we don't need a valid APP0 header to precede it.
+  // Layout: SOI(2) + 0xFF(1) + 0xC0(1) + segLen(2) + precision(1) + height(2) + width(2)
+  const buf = Buffer.alloc(11);
+  buf[0] = 0xff;
+  buf[1] = 0xd8; // SOI
+  buf[2] = 0xff;
+  buf[3] = 0xc0; // SOF0
+  buf.writeUInt16BE(9, 4); // segment length (covers precision + height + width + ...)
+  buf[6] = 8; // precision byte
+  buf.writeUInt16BE(height, 7);
+  buf.writeUInt16BE(width, 9);
+  return buf;
+}
+
+// ---------------------------------------------------------------------------
+// readImageDimensions
+// ---------------------------------------------------------------------------
+
+describe("readImageDimensions", () => {
+  it("reads PNG dimensions", () => {
+    expect(readImageDimensions(makePng(800, 600))).toEqual({ width: 800, height: 600 });
+  });
+
+  it("reads GIF dimensions", () => {
+    expect(readImageDimensions(makeGif(320, 240))).toEqual({ width: 320, height: 240 });
+  });
+
+  it("reads JPEG dimensions from SOF0 marker", () => {
+    expect(readImageDimensions(makeJpeg(1920, 1080))).toEqual({ width: 1920, height: 1080 });
+  });
+
+  it("returns null for non-image content", () => {
+    expect(readImageDimensions(Buffer.from("just text"))).toBeNull();
+  });
+
+  it("returns null for buffers that are too short", () => {
+    expect(readImageDimensions(Buffer.alloc(4))).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// validateThumbnailDimensions
+// ---------------------------------------------------------------------------
+
+describe("validateThumbnailDimensions", () => {
+  it("accepts an image within the limits", () => {
+    const result = validateThumbnailDimensions(makePng(400, 300), 4096, 4096);
+    expect(result.ok).toBe(true);
+  });
+
+  it("accepts an image exactly at the limits", () => {
+    const result = validateThumbnailDimensions(makePng(4096, 4096), 4096, 4096);
+    expect(result.ok).toBe(true);
+  });
+
+  it("rejects an image that is too wide", () => {
+    const result = validateThumbnailDimensions(makePng(5000, 100), 4096, 4096);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.status).toBe(422);
+      expect(result.error).toMatch(/5000×100/);
+      expect(result.error).toMatch(/4096×4096/);
+    }
+  });
+
+  it("rejects an image that is too tall", () => {
+    const result = validateThumbnailDimensions(makePng(100, 5000), 4096, 4096);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.status).toBe(422);
+  });
+
+  it("rejects a GIF that is too large", () => {
+    const result = validateThumbnailDimensions(makeGif(10000, 10000), 4096, 4096);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.status).toBe(422);
+  });
+
+  it("passes through non-image buffers (no dimensions to check)", () => {
+    // PDF magic bytes — not an image, dimensions unreadable
+    const pdf = Buffer.from([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31]);
+    const result = validateThumbnailDimensions(pdf, 100, 100);
+    expect(result.ok).toBe(true);
   });
 });

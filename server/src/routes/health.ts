@@ -1,7 +1,11 @@
+import { createRequire } from "node:module";
 import { Router, type Router as RouterType } from "express";
 import { probeDatabase, probeSorobanRpc } from "../lib/probes.js";
 import { overallReadinessStatus } from "../lib/readiness.js";
 import { isAccepting } from "../lib/lifecycle.js";
+
+const require = createRequire(import.meta.url);
+const { version } = require("../../package.json") as { version: string };
 
 const router: RouterType = Router();
 
@@ -9,6 +13,8 @@ router.get("/health", (_req, res) => {
   res.json({
     status: "ok",
     service: "mindvault",
+    version,
+    commit: process.env.GIT_SHA ?? "unknown",
     timestamp: new Date().toISOString(),
   });
 });

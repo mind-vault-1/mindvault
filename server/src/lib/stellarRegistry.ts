@@ -1,4 +1,5 @@
-import { getResource } from "../services/registryClient.js";
+import { LeaseTier, type Lease } from "@mindvault/registry-client";
+import { getLease, getResource, isLeaseActive } from "../services/registryClient.js";
 
 // USDC on Stellar uses 7 decimal places. The on-chain registry stores prices
 // as i128 stroops (price * 10^7); the DB stores them as plain USDC strings
@@ -118,4 +119,97 @@ export async function getOnChainPrice(
   const price = stroopsToUsdc(record.price);
   cache.set(resourceId, { price, creator: record.creator, fetchedAt: now() });
   return { price, creator: record.creator, cached: false };
+}
+
+export type LeaseTierName = "hour" | "day" | "week";
+
+export interface OnChainLease {
+  resourceId: string;
+  holder: string;
+  tier: LeaseTierName;
+  state: string;
+  startLedger: number;
+  expiryLedger: number;
+  amountStroops: string;
+  amountUsdc: string;
+  txHash: string;
+  recordedAt: number;
+  active: boolean;
+}
+
+export interface GetOnChainLeaseOptions {
+  fetchLease?: (resourceId: string, holder: string) => Promise<Lease | null>;
+  fetchLeaseActive?: (resourceId: string, holder: string) => Promise<boolean>;
+}
+
+function leaseTierName(tier: LeaseTier): LeaseTierName {
+  return tier === LeaseTier.Week ? "week" : tier === LeaseTier.Day ? "day" : "hour";
+}
+
+function leaseStateName(state: Lease["state"]): string {
+  return typeof state === "string" ? state : (state as { tag: string }).tag;
+}
+
+/**
+ * Check whether a `(resourceId, holder)` lease is currently active on-chain.
+ */
+export async function getLeaseIsActive(
+  resourceId: string,
+  holder: string,
+  fetchLeaseActive: (resourceId: string, holder: string) => Promise<boolean> = isLeaseActive,
+): Promise<boolean> {
+  try {
+    return await fetchLeaseActive(resourceId, holder);
+  } catch (err) {
+    throw new OnChainLookupError(
+      `Failed to check on-chain lease status for resource ${resourceId} and holder ${holder}`,
+      err,
+    );
+  }
+}
+
+/**
+ * Fetch a `(resourceId, holder)` lease and its active status from the on-chain
+ * vault registry. Returns `null` when no lease exists for the pair.
+ */
+export async function getOnChainLease(
+  resourceId: string,
+  holder: string,
+  options: GetOnChainLeaseOptions = {},
+): Promise<OnChainLease | null> {
+  const fetchLease = options.fetchLease ?? getLease;
+  const fetchLeaseActive = options.fetchLeaseActive ?? isLeaseActive;
+
+  let lease: Lease | null;
+  let active: boolean;
+  try {
+    [lease, active] = await Promise.all([
+      fetchLease(resourceId, holder),
+      fetchLeaseActive(resourceId, holder),
+    ]);
+  } catch (err) {
+    throw new OnChainLookupError(
+      `Failed to read on-chain lease for resource ${resourceId} and holder ${holder}`,
+      err,
+    );
+  }
+
+  if (!lease) {
+    return null;
+  }
+
+  const amount = BigInt(lease.amount as unknown as bigint);
+  return {
+    resourceId: lease.resource_id,
+    holder: lease.holder,
+    tier: leaseTierName(lease.tier),
+    state: leaseStateName(lease.state),
+    startLedger: lease.start_ledger,
+    expiryLedger: lease.expiry_ledger,
+    amountStroops: amount.toString(),
+    amountUsdc: stroopsToUsdc(amount),
+    txHash: lease.tx_hash,
+    recordedAt: lease.recorded_at,
+    active,
+  };
 }

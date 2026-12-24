@@ -4,6 +4,15 @@ import { checkNetwork } from "./useNetworkCheck.js";
 
 type Status = "idle" | "preparing" | "signing" | "submitting" | "confirmed" | "error";
 
+/**
+ * Updates the on-chain price of a resource: prepares the transaction on the
+ * server, asks the wallet to sign it, then submits it and syncs the price.
+ *
+ * @param resourceId - ID of the resource to update.
+ * @param apiKey - Publisher API key for the prepare and submit calls.
+ * @returns The current `status`, the confirmed `newPrice`, any `error` or
+ * `networkWarning`, and the `editPrice` function to start an update.
+ */
 export function useEditPrice(resourceId: string, apiKey: string) {
   const [status, setStatus] = useState<Status>("idle");
   const [newPrice, setNewPrice] = useState<string | null>(null);

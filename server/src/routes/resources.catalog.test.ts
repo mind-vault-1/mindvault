@@ -17,6 +17,7 @@ vi.mock("../config.js", () => ({
 vi.mock("../services/resourceService.js", () => ({
   listCatalog: mockListCatalog,
   countCatalog: mockCountCatalog,
+  listRecentResources: vi.fn(),
   createFileResource: vi.fn(),
   createLinkResource: vi.fn(),
   getResourceMeta: vi.fn(),
@@ -100,6 +101,7 @@ describe("GET /resources catalog API — verificationStatus query param (#204)",
       .query({ verificationStatus: "verified" });
 
     expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("public, max-age=10, stale-while-revalidate=30");
     expect(mockListCatalog).toHaveBeenCalledWith(
       expect.objectContaining({ verificationStatus: "verified", limit: 20, offset: 0 }),
     );
@@ -143,6 +145,7 @@ describe("GET /resources catalog API — verificationStatus query param (#204)",
       .query({ verificationStatus: "skipped" });
 
     expect(res.status).toBe(400);
+    expect(res.headers["cache-control"]).toBeUndefined();
     expect(res.body.error).toBeDefined();
     expect(mockListCatalog).not.toHaveBeenCalled();
   });
