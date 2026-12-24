@@ -9,6 +9,19 @@ import { publishers, resources, payments } from "../db/schema.js";
 import { config } from "../config.js";
 import { PUBLIC_LEADERBOARD_CACHE_CONTROL } from "../utils/cacheControl.js";
 
+function escapeCsvField(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  const str = String(value);
+  if (/[",\n\r]/.test(str) || /^[=+\-@\t]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function toCsvRow(fields: unknown[]): string {
+  return fields.map(escapeCsvField).join(",");
+}
+
 const router: RouterType = Router();
 
 // POST /publishers — register a new publisher (public)
@@ -159,6 +172,72 @@ router.get("/publishers/me/analytics", apiKeyAuth, async (req, res) => {
     },
     resources: resourceStats,
   });
+});
+
+// GET /publishers/me/analytics.csv — earnings and stats as CSV (authenticated)
+router.get("/publishers/me/analytics.csv", apiKeyAuth, async (req, res) => {
+  const publisherId = req.publisher!.id;
+
+  const pubResources = await db
+    .select({
+      id: resources.id,
+      title: resources.title,
+      price: resources.price,
+      verificationStatus: resources.verificationStatus,
+      listed: resources.listed,
+      createdAt: resources.createdAt,
+    })
+    .from(resources)
+    .where(eq(resources.publisherId, publisherId));
+
+  const resourceIds = pubResources.map((r) => r.id);
+
+  let allPayments: any[] = [];
+  if (resourceIds.length > 0) {
+    allPayments = await db
+      .select({
+        resourceId: payments.resourceId,
+        payerAddress: payments.payerAddress,
+        recipientAddress: payments.recipientAddress,
+        amount: payments.amount,
+        paidAt: payments.paidAt,
+      })
+      .from(payments)
+      .where(inArray(payments.resourceId, resourceIds));
+  }
+
+  const header = [
+    "resource_id",
+    "title",
+    "price",
+    "verification_status",
+    "listed",
+    "created_at",
+    "total_sales",
+    "total_earned",
+  ];
+
+  const rows = pubResources.map((r) => {
+    const resourcePayments = allPayments.filter(
+      (p) => p.resourceId === r.id && p.recipientAddress === req.publisher!.walletAddress,
+    );
+    const totalEarned = resourcePayments.reduce((sum, p) => sum + parseFloat(p.amount), 0);
+    return toCsvRow([
+      r.id,
+      r.title,
+      r.price,
+      r.verificationStatus,
+      r.listed,
+      r.createdAt?.toISOString?.() ?? r.createdAt ?? "",
+      resourcePayments.length,
+      totalEarned.toFixed(4),
+    ]);
+  });
+
+  const csv = [toCsvRow(header), ...rows].join("\n");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", 'attachment; filename="analytics.csv"');
+  res.status(200).send(csv);
 });
 
 // GET /publishers/leaderboard — public creator leaderboard
