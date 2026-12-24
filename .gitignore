@@ -27,3 +27,6 @@ packages/registry-client/bindings-tmp/
 .DS_Store
 .vercel
 .idea/
+
+# Local PR draft notes
+PR_DESCRIPTION.md

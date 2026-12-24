@@ -17,6 +17,7 @@ vi.mock("../config.js", () => ({
 vi.mock("../services/resourceService.js", () => ({
   listCatalog: mockListCatalog,
   countCatalog: mockCountCatalog,
+  listRecentResources: vi.fn(),
   createFileResource: vi.fn(),
   createLinkResource: vi.fn(),
   getResourceMeta: vi.fn(),
