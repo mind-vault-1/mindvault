@@ -6,7 +6,8 @@ interface Props {
 }
 
 /** Truncates a Stellar address to G…XXXX for display. */
-function shortAddress(addr: string): string {
+export function shortAddress(addr: string): string {
+  if (addr.length <= 12) return addr;
   return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
 }
 
