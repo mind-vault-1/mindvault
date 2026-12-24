@@ -5,7 +5,7 @@ import { TransferOwnershipModal } from "./components/TransferOwnershipModal.js";
 import { RegisterModal } from "./components/RegisterModal.js";
 import { ResourcePreviewModal } from "./components/ResourcePreviewModal.js";
 import { ExplorerLink } from "./components/ExplorerLink.js";
-import { Toast } from "./components/Toast.js";
+import { Toast, ToastRegion } from "./components/Toast.js";
 import { CatalogSearch } from "./components/CatalogSearch.js";
 import { ResourceGridSkeleton } from "./components/ResourceCardSkeleton.js";
 import { ErrorBanner } from "./components/ErrorBanner.js";
@@ -694,13 +694,15 @@ export default function App() {
             />
           )}
 
-          {toast && (
-            <Toast
-              message={toast.message}
-              fallbackUrl={toast.fallbackUrl}
-              onDismiss={() => setToast(null)}
-            />
-          )}
+          <ToastRegion>
+            {toast && (
+              <Toast
+                message={toast.message}
+                fallbackUrl={toast.fallbackUrl}
+                onDismiss={() => setToast(null)}
+              />
+            )}
+          </ToastRegion>
         </main>
       </div>
     </div>

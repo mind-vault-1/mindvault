@@ -223,7 +223,7 @@ Before going beyond local development, verify:
 ## Further Reading
 
 - [Local Setup Guide](local-setup.md) — full end-to-end setup including Stellar wallets
-- [Server Environment Variables](server-env.md) — complete reference for all env vars
+- [Environment Variables](environment-variables.md) — complete reference for all env vars
 - [Supabase Docs: Database](https://supabase.com/docs/guides/database) — official Postgres guide
 - [Supabase Docs: Storage](https://supabase.com/docs/guides/storage) — official Storage guide
 - [Drizzle ORM Docs](https://orm.drizzle.team/docs/overview) — schema and migration reference

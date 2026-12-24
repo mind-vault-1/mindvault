@@ -1,6 +1,10 @@
 /**
  * Checks that Freighter's active network matches the passphrase the server
  * returned. Returns a warning string when they differ, or null when they match.
+ *
+ * @param expectedPassphrase - Network passphrase the action expects.
+ * @returns A human-readable warning on a mismatch, or null when the networks
+ * match or Freighter cannot report its network.
  */
 export async function checkNetwork(expectedPassphrase: string): Promise<string | null> {
   const freighter = await import("@stellar/freighter-api");

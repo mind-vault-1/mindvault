@@ -1,7 +1,7 @@
 /// <reference path="../types/freighter.d.ts" />
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { prepareRegisterTx, submitRegisterTx, RegistrationError } from "../api/resources.js";
-import { useBodyScrollLock } from "../hooks/useBodyScrollLock.js";
+import { useFocusTrap } from "../hooks/useFocusTrap.js";
 
 interface RegisterModalProps {
   resourceId: string;
@@ -21,6 +21,8 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
   const [txHash, setTxHash] = useState<string>("");
   const [unsignedXdr, setUnsignedXdr] = useState<string>("");
   const [networkPassphrase, setNetworkPassphrase] = useState<string>("");
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef);
 
   React.useEffect(() => {
     prepareTransaction();
@@ -81,12 +83,21 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
-      <div className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl">
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="register-modal-title"
+        tabIndex={-1}
+        className="w-full max-w-md rounded-lg bg-white p-6 shadow-xl outline-none"
+      >
         <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-gray-900">Register on Blockchain</h2>
+          <h2 id="register-modal-title" className="text-lg font-semibold text-gray-900">
+            Register on Blockchain
+          </h2>
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-gray-600"
+            className="text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:text-gray-400 dark:text-gray-500"
             disabled={state === "submitting"}
           >
             ✕
@@ -97,19 +108,19 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
           {state === "preparing" && (
             <div className="flex items-center gap-3">
               <div className="h-5 w-5 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent"></div>
-              <span className="text-sm text-gray-600">Preparing transaction...</span>
+              <span className="text-sm text-gray-600 dark:text-gray-400 dark:text-gray-500">Preparing transaction...</span>
             </div>
           )}
 
           {state === "signing" && (
             <div className="space-y-4">
               <div className="flex items-center gap-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-100">
-                  <span className="text-sm font-medium text-indigo-600">1</span>
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-100 dark:bg-indigo-900/50">
+                  <span className="text-sm font-medium text-indigo-600 dark:text-indigo-400">1</span>
                 </div>
-                <span className="text-sm text-gray-900">Ready to sign transaction</span>
+                <span className="text-sm text-gray-900 dark:text-gray-100">Ready to sign transaction</span>
               </div>
-              <p className="text-sm text-gray-600">
+              <p className="text-sm text-gray-600 dark:text-gray-400 dark:text-gray-500">
                 Click "Sign & Submit" to open your Freighter wallet and sign the registration
                 transaction.
               </p>
@@ -120,9 +131,9 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
             <div className="space-y-4">
               <div className="flex items-center gap-3">
                 <div className="h-5 w-5 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent"></div>
-                <span className="text-sm text-gray-600">Submitting to blockchain...</span>
+                <span className="text-sm text-gray-600 dark:text-gray-400 dark:text-gray-500">Submitting to blockchain...</span>
               </div>
-              <p className="text-sm text-gray-500">
+              <p className="text-sm text-gray-500 dark:text-gray-400 dark:text-gray-500">
                 This may take up to 30 seconds. Please wait...
               </p>
             </div>
@@ -131,12 +142,12 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
           {state === "success" && (
             <div className="space-y-4">
               <div className="flex items-center gap-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-green-100">
-                  <span className="text-green-600">✓</span>
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-green-100 dark:bg-green-900/50">
+                  <span className="text-green-600 dark:text-green-400">✓</span>
                 </div>
-                <span className="text-sm font-medium text-green-900">Registration successful!</span>
+                <span className="text-sm font-medium text-green-900 dark:text-green-300">Registration successful!</span>
               </div>
-              <p className="text-sm text-gray-600">
+              <p className="text-sm text-gray-600 dark:text-gray-400 dark:text-gray-500">
                 Your resource has been registered on the Stellar blockchain.
               </p>
               {txHash && (
@@ -144,7 +155,7 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
                   href={getExplorerUrl(txHash)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 rounded-lg bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100"
+                  className="inline-flex items-center gap-2 rounded-lg bg-indigo-50 dark:bg-indigo-900/40 px-3 py-2 text-sm font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:bg-indigo-900/50 dark:hover:bg-indigo-900/60"
                 >
                   View on Stellar Explorer
                   <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -163,19 +174,19 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
           {state === "failed" && (
             <div className="space-y-4">
               <div className="flex items-center gap-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-red-100">
-                  <span className="text-red-600">✕</span>
+                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-red-100 dark:bg-red-900/50">
+                  <span className="text-red-600 dark:text-red-400">✕</span>
                 </div>
-                <span className="text-sm font-medium text-red-900">Registration failed</span>
+                <span className="text-sm font-medium text-red-900 dark:text-red-300">Registration failed</span>
               </div>
-              <p className="text-sm text-red-600">{error}</p>
+              <p className="text-sm text-red-600 dark:text-red-400">{error}</p>
 
               {nextSteps.length > 0 && (
-                <div className="rounded-lg bg-amber-50 p-3">
-                  <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-amber-800">
+                <div className="rounded-lg bg-amber-50 dark:bg-amber-900/40 p-3">
+                  <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-300">
                     What to do next
                   </p>
-                  <ul className="list-disc space-y-1 pl-5 text-sm text-amber-900">
+                  <ul className="list-disc space-y-1 pl-5 text-sm text-amber-900 dark:text-amber-300">
                     {nextSteps.map((step, i) => (
                       <li key={i}>{step}</li>
                     ))}
@@ -188,7 +199,7 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
                   href={getExplorerUrl(failedTxHash)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-2 rounded-lg bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100"
+                  className="inline-flex items-center gap-2 rounded-lg bg-indigo-50 dark:bg-indigo-900/40 px-3 py-2 text-sm font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:bg-indigo-900/50 dark:hover:bg-indigo-900/60"
                 >
                   Check transaction status on Stellar Explorer
                   <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -227,7 +238,7 @@ export function RegisterModal({ resourceId, apiKey, onClose, onConfirmed }: Regi
           <button
             onClick={onClose}
             disabled={state === "submitting"}
-            className="flex-1 rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex-1 rounded-lg border border-gray-300 dark:border-gray-600 px-4 py-2 text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:bg-gray-900 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {state === "success" ? "Close" : "Cancel"}
           </button>

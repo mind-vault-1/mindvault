@@ -247,7 +247,7 @@ counter (only when `platform_fee_bps > 0` and `fee_recipient` is set).
 **Guard**: `set_fee_config` (when `fee_recipient` changes), `set_fee_recipient`,
 and `set_fee_destination` all call `require_no_unclaimed_fees()` before
 mutating state. If `AccruedFees > 0`, the call reverts with `UnclaimedFees`
-(error 51).
+(error 57).
 
 **Safe migration path**: The admin calls `claim_fees()` to acknowledge that
 the current fee recipient has received all outstanding amounts. This resets
@@ -260,21 +260,21 @@ before rotating.
 
 ### New API
 
-| Function | Auth | Description |
-| --- | --- | --- |
-| `claim_fees()` | admin | Reset accrued fees to 0, emit `claimfee`, return claimed amount. |
-| `get_accrued_fees()` | — | Read the current accrued-fee balance. |
+| Function             | Auth  | Description                                                      |
+| -------------------- | ----- | ---------------------------------------------------------------- |
+| `claim_fees()`       | admin | Reset accrued fees to 0, emit `claimfee`, return claimed amount. |
+| `get_accrued_fees()` | —     | Read the current accrued-fee balance.                            |
 
 ### New error
 
-| Code | Name | Description |
-| --- | --- | --- |
-| 51 | `UnclaimedFees` | Fee-recipient/destination change blocked because accrued fees > 0. |
+| Code | Name            | Description                                                        |
+| ---- | --------------- | ------------------------------------------------------------------ |
+| 57   | `UnclaimedFees` | Fee-recipient/destination change blocked because accrued fees > 0. |
 
 ### New event
 
-| Topic | Payload | When |
-| --- | --- | --- |
+| Topic      | Payload                                            | When                    |
+| ---------- | -------------------------------------------------- | ----------------------- |
 | `claimfee` | `FeesClaimed { claimed_amount, remaining_amount }` | `claim_fees()` succeeds |
 
 ---

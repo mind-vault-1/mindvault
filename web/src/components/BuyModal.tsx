@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useBuyResource } from "../hooks/useBuyResource.js";
-import { useBodyScrollLock } from "../hooks/useBodyScrollLock.js";
+import { useFocusTrap } from "../hooks/useFocusTrap.js";
 
 interface BuyModalProps {
   resourceTitle: string;
@@ -33,15 +33,7 @@ export function BuyModal({
   const { t } = useTranslation();
   const { status, result, error, buy, reset } = useBuyResource(walletAddress);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-
-  useBodyScrollLock();
-
-  useEffect(() => {
-    previousFocusRef.current = document.activeElement as HTMLElement;
-    dialogRef.current?.focus();
-    return () => previousFocusRef.current?.focus();
-  }, []);
+  useFocusTrap(dialogRef);
 
   // Block close mid-payment so a half-signed flow isn't abandoned silently.
   const handleClose = () => {
