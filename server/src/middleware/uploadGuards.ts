@@ -1,7 +1,11 @@
 import multer, { MulterError } from "multer";
 import type { Request, Response, NextFunction, RequestHandler } from "express";
 import { config } from "../config.js";
-import { parseAllowedMimeTypes, validateUpload } from "../lib/uploadValidation.js";
+import {
+  parseAllowedMimeTypes,
+  validateUpload,
+  validateThumbnailDimensions,
+} from "../lib/uploadValidation.js";
 
 const allowedMimeTypes = parseAllowedMimeTypes(config.ALLOWED_UPLOAD_MIME_TYPES);
 
@@ -42,6 +46,9 @@ export function singleFileUpload(field = "file"): RequestHandler {
  * Rejects uploads whose content type is not allow-listed, or whose declared
  * type does not match the detected magic bytes, with 415 — before the storage
  * write. No-ops for non-file (e.g. link) requests.
+ *
+ * For image uploads, also rejects pixel dimensions exceeding the configured
+ * maximums (MAX_THUMBNAIL_WIDTH × MAX_THUMBNAIL_HEIGHT) with 422.
  */
 export function validateUploadContentType(req: Request, res: Response, next: NextFunction): void {
   if (!req.file) {
@@ -53,6 +60,18 @@ export function validateUploadContentType(req: Request, res: Response, next: Nex
   if (!result.ok) {
     res.status(result.status).json({ error: result.error });
     return;
+  }
+
+  if (result.contentType.startsWith("image/")) {
+    const dimResult = validateThumbnailDimensions(
+      req.file.buffer,
+      config.MAX_THUMBNAIL_WIDTH,
+      config.MAX_THUMBNAIL_HEIGHT,
+    );
+    if (!dimResult.ok) {
+      res.status(dimResult.status).json({ error: dimResult.error });
+      return;
+    }
   }
 
   next();

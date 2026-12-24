@@ -14,6 +14,9 @@ function getInitialTheme(): Theme {
  * Tracks the active light/dark theme, applies it to the document root (so
  * Tailwind's `dark:` variants take effect), and persists the user's choice to
  * localStorage so it survives a reload.
+ *
+ * @returns The active `theme` and a `toggleTheme` function that switches
+ * between light and dark.
  */
 export function useTheme(): { theme: Theme; toggleTheme: () => void } {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);

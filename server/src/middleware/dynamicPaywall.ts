@@ -8,7 +8,7 @@ import { getLogger } from "../lib/logger.js";
 import { network, sharedX402ResourceServer } from "../lib/x402.js";
 import { getResource } from "../services/registryClient.js";
 import { getOnChainPrice, normalizeUsdcPrice } from "../lib/stellarRegistry.js";
-import { incPaywall402 } from "../lib/metrics.js";
+import { NO_STORE_CACHE_CONTROL } from "../utils/cacheControl.js";
 
 // Cache middleware instances by resource ID to avoid re-creating on every request
 const middlewareCache = new Map<
@@ -18,6 +18,9 @@ const middlewareCache = new Map<
 const CACHE_TTL_MS = 60_000; // 1 minute
 
 export async function dynamicPaywall(req: Request, res: Response, next: NextFunction) {
+  if (typeof res.setHeader === "function") {
+    res.setHeader("Cache-Control", NO_STORE_CACHE_CONTROL);
+  }
   const resourceId = req.params.id as string;
 
   const resource = await db

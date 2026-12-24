@@ -7,6 +7,20 @@ import { eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { publishers, resources, payments } from "../db/schema.js";
 import { config } from "../config.js";
+import { PUBLIC_LEADERBOARD_CACHE_CONTROL } from "../utils/cacheControl.js";
+
+function escapeCsvField(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  const str = String(value);
+  if (/[",\n\r]/.test(str) || /^[=+\-@\t]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function toCsvRow(fields: unknown[]): string {
+  return fields.map(escapeCsvField).join(",");
+}
 
 const router: RouterType = Router();
 
@@ -160,6 +174,72 @@ router.get("/publishers/me/analytics", apiKeyAuth, async (req, res) => {
   });
 });
 
+// GET /publishers/me/analytics.csv — earnings and stats as CSV (authenticated)
+router.get("/publishers/me/analytics.csv", apiKeyAuth, async (req, res) => {
+  const publisherId = req.publisher!.id;
+
+  const pubResources = await db
+    .select({
+      id: resources.id,
+      title: resources.title,
+      price: resources.price,
+      verificationStatus: resources.verificationStatus,
+      listed: resources.listed,
+      createdAt: resources.createdAt,
+    })
+    .from(resources)
+    .where(eq(resources.publisherId, publisherId));
+
+  const resourceIds = pubResources.map((r) => r.id);
+
+  let allPayments: any[] = [];
+  if (resourceIds.length > 0) {
+    allPayments = await db
+      .select({
+        resourceId: payments.resourceId,
+        payerAddress: payments.payerAddress,
+        recipientAddress: payments.recipientAddress,
+        amount: payments.amount,
+        paidAt: payments.paidAt,
+      })
+      .from(payments)
+      .where(inArray(payments.resourceId, resourceIds));
+  }
+
+  const header = [
+    "resource_id",
+    "title",
+    "price",
+    "verification_status",
+    "listed",
+    "created_at",
+    "total_sales",
+    "total_earned",
+  ];
+
+  const rows = pubResources.map((r) => {
+    const resourcePayments = allPayments.filter(
+      (p) => p.resourceId === r.id && p.recipientAddress === req.publisher!.walletAddress,
+    );
+    const totalEarned = resourcePayments.reduce((sum, p) => sum + parseFloat(p.amount), 0);
+    return toCsvRow([
+      r.id,
+      r.title,
+      r.price,
+      r.verificationStatus,
+      r.listed,
+      r.createdAt?.toISOString?.() ?? r.createdAt ?? "",
+      resourcePayments.length,
+      totalEarned.toFixed(4),
+    ]);
+  });
+
+  const csv = [toCsvRow(header), ...rows].join("\n");
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", 'attachment; filename="analytics.csv"');
+  res.status(200).send(csv);
+});
+
 // GET /publishers/leaderboard — public creator leaderboard
 router.get("/publishers/leaderboard", async (_req, res) => {
   // Get all publishers with their resource and payment stats
@@ -207,7 +287,71 @@ router.get("/publishers/leaderboard", async (_req, res) => {
   // Sort by earnings descending
   leaderboard.sort((a, b) => parseFloat(b.totalEarned) - parseFloat(a.totalEarned));
 
+  res.setHeader("Cache-Control", PUBLIC_LEADERBOARD_CACHE_CONTROL);
   res.json(leaderboard);
+});
+
+// GET /publishers/:address — public creator profile with stats (public)
+// Registered last so it never shadows /publishers/me, /publishers/leaderboard
+// or /publishers/wallet/:address.
+router.get("/publishers/:address", async (req, res) => {
+  const address = req.params.address as string;
+  const publisher = await db
+    .select({
+      id: publishers.id,
+      name: publishers.name,
+      walletAddress: publishers.walletAddress,
+      createdAt: publishers.createdAt,
+    })
+    .from(publishers)
+    .where(eq(publishers.walletAddress, address))
+    .then((rows) => rows[0] ?? null);
+
+  if (!publisher) {
+    res.status(404).json({ error: "No publisher found for this wallet" });
+    return;
+  }
+
+  const pubResources = await db
+    .select({
+      id: resources.id,
+      listed: resources.listed,
+      verificationStatus: resources.verificationStatus,
+    })
+    .from(resources)
+    .where(eq(resources.publisherId, publisher.id));
+
+  const resourceIds = pubResources.map((r) => r.id);
+  let pubPayments: Array<{ resourceId: string; recipientAddress: string; amount: string }> = [];
+  if (resourceIds.length > 0) {
+    pubPayments = await db
+      .select({
+        resourceId: payments.resourceId,
+        recipientAddress: payments.recipientAddress,
+        amount: payments.amount,
+      })
+      .from(payments)
+      .where(inArray(payments.resourceId, resourceIds));
+  }
+
+  const validPayments = pubPayments.filter((p) => p.recipientAddress === publisher.walletAddress);
+  const totalEarned = validPayments.reduce((sum, p) => sum + parseFloat(p.amount), 0);
+
+  // Only non-sensitive fields: never email or apiKeyHash.
+  res.json({
+    id: publisher.id,
+    name: publisher.name,
+    walletAddress: publisher.walletAddress,
+    joinedAt: publisher.createdAt,
+    stats: {
+      totalResources: pubResources.length,
+      listedResources: pubResources.filter((r) => r.listed).length,
+      verifiedResources: pubResources.filter((r) => r.verificationStatus === "verified").length,
+      totalSales: validPayments.length,
+      totalEarned: totalEarned.toFixed(4),
+      currency: "USDC",
+    },
+  });
 });
 
 export default router;
