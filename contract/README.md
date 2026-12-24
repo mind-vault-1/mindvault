@@ -13,6 +13,38 @@ through x402 and the USDC Stellar Asset Contract (see the root README). The
 registry complements that: the server settles payment via x402, and records /
 reads the canonical resource entry here.
 
+### Public contract functions
+
+The current `vault-registry` contract exposes 12 public functions. Its API is
+limited to catalog records and their administration; the repository does not
+currently expose contract functions for payment settlement, leases, or
+moderation. Payments use x402 off-chain, and leases remain a proposed design
+([ADR](../docs/adr-time-limited-access-leases.md)).
+
+| Group | Function | Auth | Arguments | Returns | Description |
+|-------|----------|------|-----------|---------|-------------|
+| Catalog | `register(creator, id, price, metadata, tags)` | `creator` | `creator: Address` — owner; `id: String` — unique resource ID; `price: i128` — positive USDC stroops; `metadata: String` — pointer, max 512 bytes; `tags: Vec<String>` — up to 8 labels | `Result<(), Error>` | Register a listed resource. |
+| Catalog | `list(start, limit)` | — | `start: u32` — zero-based index; `limit: u32` — page size, capped at 20 | `Vec<Resource>` | Return a page of resources in insertion order. |
+| Catalog | `get(id)` | — | `id: String` — resource ID | `Result<Resource, Error>` | Fetch a resource; errors with `NotFound` if absent. |
+| Catalog | `exists(id)` | — | `id: String` — resource ID | `bool` | Check whether a resource is registered. |
+| Catalog | `count()` | — | — | `u32` | Return the total number of successful registrations. |
+| Catalog | `get_owner(id)` | — | `id: String` — resource ID | `Result<Address, Error>` | Fetch the current owner; errors with `NotFound` if absent. |
+| Administration | `set_price(id, new_price)` | Current creator | `id: String` — resource ID; `new_price: i128` — positive USDC stroops | `Result<(), Error>` | Change a resource's price. |
+| Administration | `update_metadata(id, metadata)` | Current creator | `id: String` — resource ID; `metadata: String` — pointer, max 512 bytes | `Result<(), Error>` | Change the resource metadata pointer. |
+| Administration | `set_tags(id, tags)` | Current creator | `id: String` — resource ID; `tags: Vec<String>` — up to 8 labels | `Result<(), Error>` | Replace discovery tags without changing metadata. |
+| Administration | `transfer_ownership(id, new_creator)` | Current creator | `id: String` — resource ID; `new_creator: Address` — new owner | `Result<(), Error>` | Transfer ownership to another address. |
+| Administration | `set_listed(id, listed)` | Current creator | `id: String` — resource ID; `listed: bool` — listing state | `Result<(), Error>` | List or delist a resource. |
+| Administration | `delist(id)` | Current creator | `id: String` — resource ID | `Result<(), Error>` | Convenience method equivalent to `set_listed(id, false)`. |
+
+### Error codes
+
+| Code | Error | Description |
+|------|-------|-------------|
+| `1` | `AlreadyRegistered` | A resource with the given `id` already exists. |
+| `2` | `NotFound` | No resource matches the given `id`. |
+| `3` | `InvalidPrice` | Price is `<= 0`. |
+| `4` | `MetadataTooLong` | Metadata pointer exceeds `MAX_METADATA_POINTER_LEN` (512 bytes). |
+| `5` | `InvalidTag` | More than 8 tags, or a tag is empty or longer than 32 bytes. |
 ### Resource type
 
 | Function                                                               | Auth                  | Args                                                                                                                                                                                                                                                                   | Returns                   | Description                                                                                                                                                                                                                                       |
@@ -1011,6 +1043,14 @@ See the [contract event reference](../docs/contract-events.md) for ordered topic
 Writing an indexer? [`docs/contract-event-indexing.md`](../docs/contract-event-indexing.md)
 covers payload encoding, ordering, checkpointing and gap recovery.
 
+| Event | Payload | Triggered by |
+|-------|---------|-------------|
+| `register` | `creator: Address` | `register()` succeeds |
+| `setprice` | `new_price: i128` | `set_price()` succeeds |
+| `updmeta` | `()` | `update_metadata()` succeeds |
+| `settags` | `tags: Vec<String>` | `set_tags()` succeeds |
+| `transfer` | `new_creator: Address` | `transfer_ownership()` succeeds |
+| `setlisted` | `listed: bool` | `set_listed()` (and `delist()`) succeeds |
 All events use the topic `(symbol, id)` for resource-scoped actions, or
 `(symbol,)` (or `(symbol, address)`) for account-scoped actions (admin, terms).
 This table is the canonical, human-readable mirror of `EVENT_SCHEMA` in
@@ -1183,6 +1223,13 @@ The `updmeta` event carries structured data so that off-chain indexers can build
 a full audit trail without querying historical ledger state:
 
 ```rust
+pub struct Resource {
+    pub id: String,       // unique cuid2, matches server resource ID
+    pub creator: Address, // current owner's Stellar address
+    pub price: i128,      // price in USDC stroops (7 decimals)
+    pub metadata: String, // pointer (IPFS URI, content hash, or JSON anchor), max 512 bytes
+    pub listed: bool,     // whether the resource is available for discovery/purchase
+    pub tags: Vec<String>, // discovery labels (up to 8, max 32 bytes each)
 pub struct MetadataUpdateEvent {
     pub id: String,           // the resource id
     pub old_metadata: String, // metadata pointer before the update
@@ -1726,6 +1773,7 @@ has been set, or `Unauthorized` if the caller does not match the stored admin.
 
 ### Pause scope matrix
 
+### Tags on `register` (v2)
 The emergency pause is global and it is not advisory: while the registry is
 paused, every state-changing method in the payment, refund, lease and anchor
 families is refused with `Error::ContractPaused` (code `40`) and leaves the
@@ -1756,6 +1804,13 @@ that matrix drift apart.
 | `record_anchor_failure` | anchor | settler | yes |
 | `retry_anchor_purchase_receipt` | anchor | settler | yes |
 
+Tags are limited to 8 values, each 1–32 bytes long; invalid tags return
+`InvalidTag`.
+
+**Migration:** redeploy the contract, regenerate TypeScript bindings
+(`CONTRACT_WASM=... pnpm contract:bindings`), and update every `register` call site to
+include `tags` (use `[]` for resources without labels). Server-side filtering by tag is
+a follow-up; tags are stored on-chain for catalog use.
 Read-only methods are never refused by the pause: `get`, `exists`, `count`,
 `list*`, `get_payment`, `get_refund`, `get_lease`, `get_purchase_receipt`,
 `get_anchor_failure` and `is_paused` keep answering while the registry is
