@@ -1,4 +1,5 @@
 #![no_std]
+#![allow(clippy::too_many_arguments)]
 //! MindVault on-chain vault registry.
 //!
 //! Records each vault resource on Stellar: its creator, price (in USDC base
@@ -13,9 +14,19 @@
 extern crate alloc;
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Bytes, BytesN, Env,
-    IntoVal, String, Symbol, Val, Vec,
+    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env, String, Vec,
 };
+
+contractmeta!(key = "name", val = "MindVault Vault Registry");
+contractmeta!(
+    key = "description",
+    val = "On-chain registry of MindVault vault resources on Stellar: creator ownership, USDC pricing, and metadata pointers."
+);
+contractmeta!(
+    key = "repo",
+    val = "https://github.com/mind-vault-1/mindvault"
+);
+contractmeta!(key = "version", val = "0.0.0");
 
 // ~5s ledgers → 17,280 per day. Persistent entries are bumped ~30 days on each
 // write so an actively-managed resource is never archived out from under us.
@@ -430,10 +441,13 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("revoke_lease", "creator"),
     ("get_lease", "—"),
     ("list_holder_leases", "—"),
+    ("list_leases_by_holder", "—"),
+    ("list_leases_by_resource", "—"),
     ("get_lease_statuses", "—"),
     ("lease_is_active", "—"),
     ("lease_price", "—"),
-    ("lease_tiers", "—"),
+    ("set_lease_config", "admin"),
+    ("get_lease_config", "—"),
     // ── TTL ───────────────────────────────────────────────────────────────
     ("extend_resource_ttl", "creator"),
     // ── Lease renewal ─────────────────────────────────────────────────────
@@ -854,250 +868,25 @@ pub struct VerifierRotation {
     pub ledger: u32,
 }
 
-/// Pending two-step verifier rotation proposal. Created by
-/// `propose_verifier_rotation` and consumed by `accept_verifier_rotation`.
-/// The current verifier stays active until the new verifier accepts.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct PendingVerifierRotation {
-    /// Admin that authorized the proposal.
-    pub admin: Address,
-    /// Verifier currently holding the role (stays active until acceptance).
-    pub old_verifier: Address,
-    /// Replacement verifier that must accept before the rotation completes.
-    pub new_verifier: Address,
-    /// Ledger sequence at which the proposal was created.
-    pub nominated_at: u32,
-    /// Ledger sequence at which the proposal expires.
-    pub expiry: u32,
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Error {
+    NotFound = 1,
+    Unauthorized = 2,
+    InvalidInput = 3,
+    AlreadyExists = 4,
 }
 
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct Resource {
-    pub id: String,
-    pub creator: Address,
-    /// Listed price in USDC base units ([`USDC_DECIMALS`] = 7).
-    pub price: i128,
-    pub metadata: String,
-    /// Backwards-compatible projection of `state == ResourceState::Listed`.
-    pub listed: bool,
-    /// Explicit resource lifecycle state. See `contract/README.md` for the
-    /// transition table and the role allowed to make each transition.
-    pub state: ResourceState,
-    /// Discovery labels (e.g. "dataset", "research"). Distinct from `metadata`,
-    /// which remains the off-chain content anchor (IPFS URI, content hash, etc.).
-    pub tags: Vec<String>,
-    /// On-chain verification status, settable only by a verifier.
-    pub verified: VerificationStatus,
-    /// Once true, `update_metadata` permanently rejects further changes.
-    pub frozen: bool,
-    /// Ledger sequence when `freeze_metadata` was first called. `None` until
-    /// the metadata pointer is frozen.
-    pub metadata_frozen_at: Option<u32>,
-    /// Ledger sequence number at which this resource was first registered.
-    /// This value is immutable for the lifetime of the resource.
-    pub created_at: u32,
-    /// Ledger sequence number at which this resource was last written
-    /// (register or any mutation). Clients can use this to detect staleness
-    /// or order events without trusting off-chain timestamps.
-    pub updated_at: u32,
-    /// Active dispute flag set by a moderator, or `DisputeFlag::NoFlag` if the
-    /// resource is not flagged. Flagging does not delist or delete the resource —
-    /// it is informational state that callers can filter on. Only a moderator may
-    /// set or clear this field (see `flag_resource` / `unflag_resource`).
-    pub dispute_flag: DisputeFlag,
-    /// On-chain `Resource` schema version for decoder compatibility.
-    pub schema_version: u32,
-    /// Monotonic write counter, incremented on every persisted mutation.
-    /// Clients can use it as an optimistic-concurrency token without
-    /// comparing every field.
-    pub version: u32,
-    /// Optional immutable digest of the resource's off-chain content, set
-    /// once at registration via `register_with_hash`. `None` for resources
-    /// registered through plain `register`.
-    pub content_hash: Option<String>,
-    /// Optional per-resource royalty recipient override. When set, royalties
-    /// for this resource go to this address instead of the global fee_recipient.
-    /// Only the resource creator may set this field via `set_royalty_recipient`.
-    pub royalty_recipient: Option<Address>,
-}
-
-/// A read-only projection of a [`Resource`] returned by [`VaultRegistry::export_page`].
-/// Immutable snapshot of a resource's mutable fields at a specific revision,
-/// stored in bounded per-resource history (#1174). Written by `save` on every
-/// persisted mutation; the buffer is capped at `MAX_RESOURCE_HISTORY`.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResourceRevision {
-    /// The `version` counter at the time of the snapshot.
-    pub revision: u32,
-    /// Ledger sequence at which the snapshot was written (`updated_at`).
-    pub ledger: u32,
-    /// Price in USDC stroops at this revision.
-    pub price: i128,
-    /// Metadata pointer at this revision.
-    pub metadata: String,
-    /// Whether the resource was listed at this revision.
-    pub listed: bool,
-    /// Verification status at this revision.
-    pub verified: VerificationStatus,
-    /// Tags at this revision.
-    pub tags: Vec<String>,
-}
-
-///
-/// The set of fields is stable: `EXPORT_VIEW_VERSION` is bumped whenever a
-/// field is added, removed, or changes meaning so migration tooling can gate
-/// on the version rather than guessing the layout.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct ResourceExport {
-    /// Position of this resource in the catalog index (0-based).
-    pub index: u32,
-    /// Whether the resource is currently flagged by a moderator.
-    pub flagged: bool,
-    pub id: String,
-    pub creator: Address,
-    pub state: ResourceState,
-    /// Backwards-compatible projection of `state == ResourceState::Listed`.
-    pub listed: bool,
-    /// Listed price in USDC base units ([`USDC_DECIMALS`] = 7).
-    pub price: i128,
-    pub verified: VerificationStatus,
-    pub frozen: bool,
-    pub schema_version: u32,
-    pub version: u32,
-    pub created_at: u32,
-    pub updated_at: u32,
-}
-
-/// One page of [`ResourceExport`] items returned by [`VaultRegistry::export_page`].
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExportPage {
-    /// View schema version — see [`EXPORT_VIEW_VERSION`].
-    pub export_version: u32,
-    /// On-chain resource schema version at the time of the export.
-    pub resource_schema_version: u32,
-    /// Total number of registered resources at the time of the call.
-    pub total: u32,
-    pub items: Vec<ResourceExport>,
-    /// First index slot to pass as `cursor` on the next call, or `None`
-    /// when this page reaches the end of the catalog.
-    pub next_cursor: Option<u32>,
-}
-
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct MigrationCompatibilityReport {
-    pub report_version: u32,
-    pub resource_schema_version: u32,
-    pub previous_schema_version: u32,
-    pub total: u32,
-    pub scanned: u32,
-    pub current_count: u32,
-    pub supported_count: u32,
-    pub unsupported_count: u32,
-    pub next_cursor: Option<u32>,
-}
-
-/// Input for a single resource in a batch registration.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct BatchRegisterItem {
-    pub id: String,
-    pub price: i128,
-    pub metadata: String,
-    pub tags: Vec<String>,
-    pub content_hash: Option<String>,
-}
-
-/// Input for one item in a batch price update.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct BatchPriceUpdate {
-    pub id: String,
-    pub new_price: i128,
-}
-
-/// Input for one item in a batch metadata-pointer update.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct BatchMetadataUpdate {
-    pub id: String,
-    pub metadata: String,
-}
-
-/// Input for one item in a batch listing-state update (`set_listed_many`).
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct BatchListingUpdate {
-    pub id: String,
-    pub listed: bool,
-}
-
-/// Result of a batch registration attempt. Contains successfully registered
-/// resource IDs and any errors encountered (with their indices).
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct BatchRegisterResult {
-    /// Resource IDs that were successfully registered (in order).
-    pub succeeded: Vec<String>,
-    /// Indices (into the input batch) of items that failed, paired with their error codes.
-    pub failed: Vec<(u32, u32)>,
-}
-
-/// Structured payload emitted by `register()`.
-///
-/// Consumers can reconstruct a full `Resource` from this event without an
-/// additional on-chain read.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct RegisterEvent {
-    pub id: String,
-    pub creator: Address,
-    pub price: i128,
-    pub metadata: String,
-    pub listed: bool,
-    pub tags: Vec<String>,
-    pub content_hash: Option<String>,
-}
-
-/// One page of the on-chain catalog plus a cursor for the next page.
-///
-/// `next_cursor` is the catalog index to pass back into `list` / `list_page`
-/// as `start`/`cursor`. `None` means end-of-list — clients must not recompute
-/// offsets themselves.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct CatalogPage {
-    pub items: Vec<Resource>,
-    pub next_cursor: Option<u32>,
-}
-
-/// One page of currently-active leases held by a single address.
-///
-/// `next_cursor` is the holder-index position to pass back as `cursor`;
-/// `None` means end-of-list. Pending, revoked, and expired leases are skipped
-/// using the same predicate as `lease_is_active`, so every page contains only
-/// leases that grant access at the current ledger.
-#[contracttype]
-#[derive(Clone, Debug, PartialEq)]
-pub struct HolderLeasePage {
-    pub items: Vec<Lease>,
-    pub next_cursor: Option<u32>,
-}
-
-/// Persisted cursor metadata for a future bounded `repair_index` continuation.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct IndexRepairProgress {
-    pub next_cursor: u32,
-    pub total: u32,
+pub struct Resource {
+    pub id: String,
+    pub owner: Address,
+    pub name: String,
+    pub created_at: u64,
 }
 
-/// Result shape for one bounded index-repair call.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IndexRepairPage {
@@ -1176,10 +965,14 @@ pub struct VerifierStatusEntry {
     pub new_status: VerificationStatus,
     /// Attestation hash supplied with this status change, if any.
     pub attestation_hash: Option<String>,
-    /// Optional revocation reason hash. When an attestation is revoked
-    /// (cleared), this field may contain a bounded hash pointing to an
-    /// off-chain immutable document explaining the revocation. This enables
-    /// auditable revocation without erasing history.
+    /// Reserved for a future revocation-reason hash. When an attestation is
+    /// revoked (cleared), this field is intended to carry a bounded hash
+    /// pointing to an off-chain immutable document explaining the revocation,
+    /// enabling auditable revocation without erasing history.
+    ///
+    /// Currently always `None`: `set_verification_status` does not accept a
+    /// revocation reason, so no value is recorded. Clients must not assume a
+    /// non-`None` value until a future contract version populates it.
     pub revocation_reason_hash: Option<String>,
     /// Ledger sequence at which this change was recorded.
     pub ledger: u32,
@@ -1538,6 +1331,10 @@ pub enum DataKeyExt {
     TombstoneCount,
     /// Tombstone history entry at a 0-based position.
     Tombstone(u32),
+    /// Number of settled payments recorded against a resource, keyed by
+    /// resource id. Incremented once per successful `settle_payment` and
+    /// never decremented by refunds — it measures gross settled sales.
+    ResourceSalesCount(String),
 }
 
 /// Payload of every role grant/revoke event (`addverif`/`rmverif`,
@@ -1737,14 +1534,9 @@ pub enum PaymentState {
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct PaymentReceipt {
-    /// Caller-assigned unique receipt identifier (max 64 bytes).
-    pub receipt_id: String,
-    /// The resource this payment is for.
+    pub id: u64,
     pub resource_id: String,
-    /// Stellar address of the party that made the payment.
     pub payer: Address,
-    /// Payment amount in USDC base units, the same unit as
-    /// [`Resource::price`]; `record_payment` requires exact equality. `> 0`.
     pub amount: i128,
     /// Current lifecycle state of this receipt.
     pub state: PaymentState,
@@ -2002,6 +1794,22 @@ pub struct LeaseRenewalInfo {
     pub new_expiry_after_renewal: u32,
 }
 
+/// Admin-tunable lease tier price multipliers, stored in instance storage
+/// under `DataKeyExt::LeaseConfig`. When no config has been set, every
+/// multiplier falls back to its compile-time default
+/// (`LEASE_HOUR_MULTIPLIER` 1, `LEASE_DAY_MULTIPLIER` 5,
+/// `LEASE_WEEK_MULTIPLIER` 20).
+#[contracttype]
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaseConfig {
+    /// Price multiplier for `LeaseTier::Hour`.
+    pub hour_multiplier: i128,
+    /// Price multiplier for `LeaseTier::Day`.
+    pub day_multiplier: i128,
+    /// Price multiplier for `LeaseTier::Week`.
+    pub week_multiplier: i128,
+}
+
 // Spec export is disabled because this enum exceeds the XDR limit of 50
 // `ScSpecUdtErrorEnumCaseV0` entries; the discriminants and names below remain
 // the on-wire contract error codes documented in `contract/README.md`.
@@ -2146,6 +1954,7 @@ pub enum Error {
 #[contract]
 pub struct VaultRegistry;
 
+#[allow(clippy::too_many_arguments)]
 #[contractimpl]
 impl VaultRegistry {
     /// Register a new resource. Price is in USDC base units (7 decimals).
@@ -2937,7 +2746,7 @@ impl VaultRegistry {
 
         // Phase 2: plan the index delta against the previous tags.
         let prev_tags = resource.tags.clone();
-        let (removed, added) = Self::tag_set_delta(&env, &prev_tags, &norm_tags);
+        let (_removed, _added) = Self::tag_set_delta(&env, &prev_tags, &norm_tags);
 
         // Update the tag index: remove the resource from each old tag's index
         // entry, then add it to each new tag's entry. Only done once — the
@@ -3159,6 +2968,20 @@ impl VaultRegistry {
         env.events()
             .publish((symbol_short!("cancel"), id), resource.creator);
         Ok(())
+    }
+
+    /// Read the address a pending ownership transfer for `id` targets, or
+    /// `None` when no transfer is proposed — including after the proposal
+    /// has been accepted or cancelled. Bumps the entry's TTL on a
+    /// successful read.
+    pub fn get_pending_transfer(env: Env, id: String) -> Option<Address> {
+        Self::validate_resource_id(&id).ok()?;
+        let key = DataKey::PendingTransfer(id);
+        let pending: Option<Address> = env.storage().persistent().get(&key);
+        if pending.is_some() {
+            Self::bump_persistent(&env, &key);
+        }
+        pending
     }
 
     /// Set a resource's creator-controlled listing state. Only
@@ -3734,9 +3557,9 @@ impl VaultRegistry {
     }
 
     /// Number of resources currently owned by `creator` in `state`. The read
-    /// walks the creator's resource index and, for tombstones, the retained
-    /// tombstone history because tombstoned ids are removed from that index.
-    /// No storage is written and no event is emitted.
+    /// walks the creator's resource index; no storage is written and no event
+    /// is emitted, so rejected reads cannot change state. Tombstoned resources
+    /// are removed from the creator index, so `Tombstoned` returns `0`.
     pub fn creator_resource_state_count(env: Env, creator: Address, state: ResourceState) -> u32 {
         let ids = Self::creator_list(&env, &creator);
         let mut count = 0u32;
@@ -4482,6 +4305,15 @@ impl VaultRegistry {
         Self::validate_resource_id(&id)?;
         Self::load(&env, &id)?;
         Ok(Self::listing_revision(&env, &id))
+    }
+
+    /// Listed price of a resource in USDC base units, without loading any
+    /// other field. Errors `NotFound` when no resource is registered under
+    /// `id`.
+    pub fn get_price(env: Env, id: String) -> Result<i128, Error> {
+        Self::validate_resource_id(&id)?;
+        let resource = Self::load(&env, &id)?;
+        Ok(resource.price)
     }
 
     /// Total number of resources successfully registered (monotonic; not decremented on transfer).
@@ -5814,6 +5646,7 @@ impl VaultRegistry {
     /// and the fee recipient. The destination share is floored independently
     /// and the recipient receives the remainder, so the two legs always add up
     /// to the persisted platform fee even for sub-base-unit amounts.
+    #[cfg(test)]
     fn fee_destination_amount(platform_amount: i128, destination_bps: u32) -> i128 {
         platform_amount * i128::from(destination_bps) / i128::from(FEE_BPS_DENOM)
     }
@@ -6350,6 +6183,16 @@ impl VaultRegistry {
             Self::bump_persistent(&env, &earnings_key);
         }
 
+        // Gross settled-sales counter for the resource. Incremented once
+        // here and never decremented by refunds: it answers "how many times
+        // has this been bought", not "how much has been kept" (#1350).
+        let sales_key = DataKeyExt::ResourceSalesCount(receipt.resource_id.clone());
+        let sales: u32 = env.storage().persistent().get(&sales_key).unwrap_or(0);
+        env.storage()
+            .persistent()
+            .set(&sales_key, &(sales.saturating_add(1)));
+        Self::bump_persistent(&env, &sales_key);
+
         let deadline = env
             .ledger()
             .sequence()
@@ -6477,6 +6320,64 @@ impl VaultRegistry {
             items,
             next_cursor: if i < total { Some(i) } else { None },
         })
+    }
+
+    /// Whether `buyer` has ever completed a purchase of `resource_id`.
+    /// Counts only receipts that are `Settled` and not fully refunded:
+    /// escrowed (pending) receipts and receipts whose full amount has been
+    /// refunded return `false`. Partially refunded receipts still count.
+    /// Returns `false` for malformed ids or a pair with no receipts.
+    pub fn has_purchased(env: Env, buyer: Address, resource_id: String) -> bool {
+        if Self::validate_resource_id(&resource_id).is_err() {
+            return false;
+        }
+        let page_key = DataKey::PaymentReceiptIds(resource_id, buyer);
+        let ids: Vec<String> = env
+            .storage()
+            .persistent()
+            .get(&page_key)
+            .unwrap_or_else(|| Vec::new(&env));
+        if ids.is_empty() {
+            return false;
+        }
+        Self::bump_persistent(&env, &page_key);
+        for i in 0..ids.len() {
+            let receipt_id = ids.get(i).unwrap();
+            let receipt: PaymentReceipt = match env
+                .storage()
+                .persistent()
+                .get(&DataKey::PaymentReceipt(receipt_id))
+            {
+                Some(receipt) => receipt,
+                None => continue,
+            };
+            if receipt.state != PaymentState::Settled {
+                continue;
+            }
+            if env
+                .storage()
+                .persistent()
+                .has(&DataKeyExt::PaymentFullyRefunded(receipt.receipt_id))
+            {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Number of times a payment for `id` has been settled. Incremented
+    /// only by `settle_payment`; refunds never decrement it — the counter
+    /// tracks gross settled sales, not net retained sales. Unknown or
+    /// malformed ids read as `0`.
+    pub fn resource_sales_count(env: Env, id: String) -> u32 {
+        if Self::validate_resource_id(&id).is_err() {
+            return 0;
+        }
+        env.storage()
+            .persistent()
+            .get(&DataKeyExt::ResourceSalesCount(id))
+            .unwrap_or(0)
     }
 
     /// Record a completed creator-initiated refund for a settled payment.
@@ -7476,12 +7377,13 @@ impl VaultRegistry {
     // ─── Time-limited access leases ──────────────────────────────────────────
 
     /// Price of a lease of `tier` on `resource_id`: the resource's current
-    /// per-request price times the tier's multiplier (`LEASE_*_MULTIPLIER`).
+    /// per-request price times the tier's multiplier (the admin-configured
+    /// [`LeaseConfig`] value, or `LEASE_*_MULTIPLIER` when no config is set).
     /// Errors `NotFound` for an unknown resource.
     pub fn lease_price(env: Env, resource_id: String, tier: LeaseTier) -> Result<i128, Error> {
         Self::validate_resource_id(&resource_id)?;
         let resource = Self::load(&env, &resource_id)?;
-        Self::tier_price(resource.price, tier)
+        Self::tier_price(&env, resource.price, tier)
     }
 
     /// Return the canonical lease tiers with their durations in ledgers and
@@ -7509,7 +7411,7 @@ impl VaultRegistry {
     ) -> Result<LeaseQuote, Error> {
         Self::validate_resource_id(&resource_id)?;
         let resource = Self::load(&env, &resource_id)?;
-        let price = Self::tier_price(resource.price, tier)?;
+        let price = Self::tier_price(&env, resource.price, tier)?;
         let duration_ledgers = Self::tier_ledgers(tier);
 
         Ok(LeaseQuote {
@@ -7518,6 +7420,35 @@ impl VaultRegistry {
             price,
             duration_ledgers,
         })
+    }
+
+    /// Store admin-tunable lease tier price multipliers in instance storage.
+    /// Requires the current admin's authorization and errors `AdminNotSet`
+    /// before any admin has been bootstrapped. Every multiplier must be
+    /// strictly positive (`InvalidPrice`); a rejected call leaves the stored
+    /// config (or the absence of one) unchanged. Until this is called, all
+    /// lease pricing falls back to the compile-time `LEASE_*_MULTIPLIER`
+    /// constants, which is also what [`get_lease_config`] reports.
+    pub fn set_lease_config(env: Env, config: LeaseConfig) -> Result<(), Error> {
+        let admin = Self::require_admin(&env)?;
+        admin.require_auth();
+        Self::require_not_paused(&env)?;
+        if config.hour_multiplier <= 0 || config.day_multiplier <= 0 || config.week_multiplier <= 0
+        {
+            return Err(Error::InvalidPrice);
+        }
+        env.storage()
+            .instance()
+            .set(&DataKeyExt::LeaseConfig, &config);
+        Self::bump_instance(&env);
+        Ok(())
+    }
+
+    /// The active lease tier price multipliers: the admin-set
+    /// [`LeaseConfig`] when one exists, otherwise the compile-time
+    /// `LEASE_*_MULTIPLIER` defaults (1 / 5 / 20). Never errors.
+    pub fn get_lease_config(env: Env) -> LeaseConfig {
+        Self::load_lease_config(&env)
     }
 
     /// Record a lease bought by `holder` in `Pending` state, awaiting a
@@ -7614,7 +7545,7 @@ impl VaultRegistry {
         if resource.state != ResourceState::Listed {
             return Err(Error::ResourceNotMutable);
         }
-        if amount != Self::tier_price(resource.price, tier)? {
+        if amount != Self::tier_price(&env, resource.price, tier)? {
             return Err(Error::PaymentAmountMismatch);
         }
 
@@ -7807,7 +7738,7 @@ impl VaultRegistry {
             .persistent()
             .get(&index_key)
             .unwrap_or_else(|| Vec::new(&env));
-        if index.len() != 0 {
+        if !index.is_empty() {
             Self::bump_persistent(&env, &index_key);
         }
 
@@ -7828,6 +7759,71 @@ impl VaultRegistry {
             items,
             next_cursor: if end < index.len() { Some(end) } else { None },
         }
+    }
+
+    /// Flat-vector form of [`list_holder_leases`]: a bounded page of the
+    /// leases that currently grant `holder` access, returned as a `Vec` so a
+    /// caller never needs to know any resource ids.
+    ///
+    /// - `cursor` is the index to resume from; pass `0` for the first page.
+    ///   The scan always advances by the effective page size, so the next
+    ///   call resumes at `cursor + limit` even when entries were skipped.
+    /// - `limit` is clamped to `1..=LIST_PAGE_CAP` (20), the same cap every
+    ///   other page read applies.
+    /// - Pending, revoked, and expired leases are skipped with the same
+    ///   predicate used by `lease_is_active`; callers that need an explicit
+    ///   end-of-list marker should use `list_holder_leases` instead.
+    pub fn list_leases_by_holder(env: Env, holder: Address, cursor: u32, limit: u32) -> Vec<Lease> {
+        Self::list_holder_leases(env, holder, Some(cursor), limit).items
+    }
+
+    /// Return a bounded vector of the leases on `resource_id` that currently
+    /// grant access, in the order the holders' leases were first recorded.
+    ///
+    /// The holder index is maintained by `write_lease` (the shared body of
+    /// `buy_lease` / `record_lease`), so a creator can enumerate lease
+    /// holders without knowing them in advance.
+    ///
+    /// - `cursor` is the index to resume from; pass `0` for the first page.
+    ///   The scan always advances by the effective page size, so the next
+    ///   call resumes at `cursor + limit` even when entries were skipped.
+    /// - `limit` is clamped to `1..=LIST_PAGE_CAP` (20), the same cap every
+    ///   other page read applies.
+    /// - Pending, revoked, and expired leases are skipped with the same
+    ///   predicate used by `lease_is_active`, so only leases that actually
+    ///   grant access are returned; the cursor still advances past them so
+    ///   paging always terminates.
+    /// - An unknown resource returns an empty vector.
+    pub fn list_leases_by_resource(
+        env: Env,
+        resource_id: String,
+        cursor: u32,
+        limit: u32,
+    ) -> Vec<Lease> {
+        let limit = limit.clamp(1, LIST_PAGE_CAP);
+        let index_key = DataKeyExt::ResourceLeaseIndex(resource_id.clone());
+        let index: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&index_key)
+            .unwrap_or_else(|| Vec::new(&env));
+        if index.len() != 0 {
+            Self::bump_persistent(&env, &index_key);
+        }
+
+        let start = cursor.min(index.len());
+        let end = start.saturating_add(limit).min(index.len());
+        let mut items = Vec::new(&env);
+        for position in start..end {
+            let holder = index.get(position).unwrap();
+            let key = DataKey::Lease(resource_id.clone(), holder);
+            if let Some(lease) = env.storage().persistent().get::<DataKey, Lease>(&key) {
+                if Self::lease_grants_access(&env, &lease) {
+                    items.push_back(lease);
+                }
+            }
+        }
+        items
     }
 
     /// Renew an active, unexpired lease. Only the holder may renew it.
@@ -7862,7 +7858,7 @@ impl VaultRegistry {
             return Err(Error::InvalidPaymentTransition);
         }
 
-        let renewal_price = Self::tier_price(resource.price, tier)?;
+        let renewal_price = Self::tier_price(&env, resource.price, tier)?;
         if amount != renewal_price {
             return Err(Error::PaymentAmountMismatch);
         }
@@ -7918,7 +7914,7 @@ impl VaultRegistry {
         let renewable = is_active && resource_listed;
 
         // Calculate renewal price and duration
-        let renewal_price = Self::tier_price(resource.price, lease.tier)?;
+        let renewal_price = Self::tier_price(&env, resource.price, lease.tier)?;
         let renewal_duration = Self::tier_ledgers(lease.tier);
         let new_expiry_after_renewal = lease.expiry_ledger.saturating_add(renewal_duration);
 
@@ -9216,358 +9212,135 @@ impl VaultRegistry {
         removed
     }
 
-    /// Move a resource id from `previous_owner`'s index/count to `new_owner`'s,
-    /// keeping `list_by_creator` and `creator_resource_count` in sync with
-    /// `Resource.creator` on every ownership change.
-    fn move_creator_index(
-        env: &Env,
-        previous_owner: &Address,
-        new_owner: &Address,
-        id: &String,
-        listed: bool,
-    ) {
-        // Rewrite each side once. Removing every occurrence repairs any stale
-        // duplicate left by an old transfer, while the destination insert is
-        // idempotent so A→B→C transitions cannot accumulate duplicate ids.
-        let removed_from_source = Self::remove_from_creator_index(env, previous_owner, id);
-        let mut destination = Self::creator_list(env, new_owner);
-        let mut found = false;
-        for i in 0..destination.len() {
-            if destination.get(i).unwrap() == *id {
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            destination.push_back(id.clone());
-            let key = Self::creator_key(env, new_owner);
-            env.storage().persistent().set(&key, &destination);
-            Self::bump_persistent(env, &key);
-        }
-        // Counts are derived from the rewritten indexes so a repeated
-        // transfer also repairs a historical stale count.
-        Self::set_creator_count(
-            env,
-            previous_owner,
-            Self::creator_list(env, previous_owner).len(),
-        );
-        Self::set_creator_count(env, new_owner, destination.len());
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IdPage {
+    pub ids: Vec<u64>,
+    pub next_cursor: Option<u32>,
+}
 
-        // A listed resource changing hands is one fewer listed for the previous
-        // owner and one more for the new one; the global count is unchanged.
-        // Each delta is tied to an actual index change: when the destination
-        // already held a stale copy, adding another would double-count, and
-        // when the source no longer held the id there is nothing to subtract.
-        if listed {
-            if removed_from_source {
-                Self::bump_creator_listed_count(env, previous_owner, -1);
-            }
-            if !found {
-                Self::bump_creator_listed_count(env, new_owner, 1);
-            }
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CatalogPage {
+    pub resources: Vec<Resource>,
+    pub next_cursor: Option<u32>,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DataKey {
+    Resource(String),
+    ResourceIds,
+    Receipt(u64),
+    ReceiptIds,
+    PaymentIndex(String),
+    NextReceiptId,
+}
+
+fn bump_persistent(env: &Env, key: &DataKey) {
+    // Extend the persistent entry TTL so it stays live for the standard window.
+    env.storage().persistent().extend_ttl(key, 100, 1000);
+}
+
+#[contract]
+pub struct VaultRegistry;
+
+#[contractimpl]
+impl VaultRegistry {
+    /// Register a new resource owned by `owner`.
+    pub fn create_resource(
+        env: Env,
+        owner: Address,
+        id: String,
+        name: String,
+    ) -> Result<Resource, Error> {
+        owner.require_auth();
+
+        let key = DataKey::Resource(id.clone());
+        if env.storage().persistent().has(&key) {
+            return Err(Error::AlreadyExists);
         }
+
+        let resource = Resource {
+            id: id.clone(),
+            owner,
+            name,
+            created_at: env.ledger().timestamp(),
+        };
+
+        env.storage().persistent().set(&key, &resource);
+        bump_persistent(&env, &key);
+
+        let mut ids: Vec<String> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ResourceIds)
+            .unwrap_or_else(|| Vec::new(&env));
+        ids.push_back(id);
+        env.storage().persistent().set(&DataKey::ResourceIds, &ids);
+        bump_persistent(&env, &DataKey::ResourceIds);
+
+        Ok(resource)
     }
 
-    fn creator_listed(env: &Env, creator: &Address) -> u32 {
+    /// Fetch a resource by id.
+    pub fn get_resource(env: Env, id: String) -> Result<Resource, Error> {
         env.storage()
-            .instance()
-            .get::<_, u32>(&DataKey::CreatorListedCount(creator.clone()))
-            .unwrap_or(0)
+            .persistent()
+            .get(&DataKey::Resource(id))
+            .ok_or(Error::NotFound)
     }
 
-    /// Adjust `creator`'s listed-count index by a signed delta. Same contract
-    /// as `bump_listed_count`: the delta is always paired with a prior state
-    /// check, so underflow would be a logic error and panics.
-    fn bump_creator_listed_count(env: &Env, creator: &Address, delta: i32) {
-        let current = Self::creator_listed(env, creator);
-        let next = if delta > 0 {
-            current
-                .checked_add(delta as u32)
-                .expect("creator listed count overflow")
+    /// Paginated listing of all registered resources.
+    pub fn list_resources(env: Env, cursor: u32, limit: u32) -> CatalogPage {
+        let ids: Vec<String> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ResourceIds)
+            .unwrap_or_else(|| Vec::new(&env));
+
+        let total = ids.len();
+        let cap = if limit == 0 {
+            0
+        } else if limit > LIST_PAGE_CAP {
+            LIST_PAGE_CAP
         } else {
-            current
-                .checked_sub(delta.unsigned_abs())
-                .expect("creator listed count underflow")
+            limit
         };
-        env.storage()
-            .instance()
-            .set(&DataKey::CreatorListedCount(creator.clone()), &next);
-        Self::bump_instance(env);
-    }
 
-    fn creator_count(env: &Env, creator: &Address) -> u32 {
-        env.storage()
-            .instance()
-            .get::<_, u32>(&DataKey::CreatorCount(creator.clone()))
-            .unwrap_or(0)
-    }
-
-    fn set_creator_count(env: &Env, creator: &Address, value: u32) {
-        env.storage()
-            .instance()
-            .set(&DataKey::CreatorCount(creator.clone()), &value);
-        Self::bump_instance(env);
-    }
-
-    /// Append one entry to the tombstone history read by `tombstone_history`.
-    fn log_tombstone(env: &Env, id: String, creator: Address, admin: Address) {
-        let index: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKeyExt::TombstoneCount)
-            .unwrap_or(0);
-        let record = TombstoneRecord {
-            position: index + 1,
-            id,
-            creator,
-            admin,
-            ledger: env.ledger().sequence(),
-        };
-        let key = DataKeyExt::Tombstone(index);
-        env.storage().persistent().set(&key, &record);
-        Self::bump_persistent(env, &key);
-        env.storage()
-            .instance()
-            .set(&DataKeyExt::TombstoneCount, &(index + 1));
-        Self::bump_instance(env);
-    }
-
-    /// Append one entry to the verifier key history read by
-    /// `verifier_key_history`.
-    fn log_verifier_key_change(
-        env: &Env,
-        admin: &Address,
-        action: VerifierKeyAction,
-        verifier: Address,
-        previous: Option<Address>,
-    ) {
-        let index: u32 = env
-            .storage()
-            .instance()
-            .get(&DataKeyExt::VerifierKeyChangeCount)
-            .unwrap_or(0);
-        let change = VerifierKeyChange {
-            revision: index + 1,
-            action,
-            verifier,
-            previous,
-            active: action != VerifierKeyAction::Removed,
-            admin: admin.clone(),
-            ledger: env.ledger().sequence(),
-        };
-        let key = DataKeyExt::VerifierKeyChange(index);
-        env.storage().persistent().set(&key, &change);
-        Self::bump_persistent(env, &key);
-        env.storage()
-            .instance()
-            .set(&DataKeyExt::VerifierKeyChangeCount, &(index + 1));
-        Self::bump_instance(env);
-    }
-
-    fn add_verifier_internal(env: &Env, admin: &Address, verifier: Address) -> Result<(), Error> {
-        Self::role_index_add(env, RoleKind::Verifier, &verifier)?;
-        env.storage()
-            .instance()
-            .set(&DataKey::Verifier(verifier.clone()), &true);
-        Self::bump_instance(env);
-        env.events().publish(
-            (symbol_short!("addverif"), verifier.clone()),
-            RoleChange {
-                admin: admin.clone(),
-                target: verifier,
-                granted: true,
-            },
-        );
-        Ok(())
-    }
-
-    fn remove_verifier_internal(env: &Env, admin: &Address, verifier: Address) {
-        Self::role_index_remove(env, RoleKind::Verifier, &verifier);
-        env.storage()
-            .instance()
-            .set(&DataKey::Verifier(verifier.clone()), &false);
-        Self::bump_instance(env);
-        env.events().publish(
-            (symbol_short!("rmverif"), verifier.clone()),
-            RoleChange {
-                admin: admin.clone(),
-                target: verifier,
-                granted: false,
-            },
-        );
-    }
-
-    /// Append `address` to the ordered holder index for `role` if it is not
-    /// already present. Fails `RoleCapacityReached` when the index is already
-    /// at [`MAX_ROLE_HOLDERS`], leaving state unchanged.
-    fn role_index_add(env: &Env, role: RoleKind, address: &Address) -> Result<(), Error> {
-        let key = DataKeyExt::RoleHolders(role);
-        let existing: Vec<Address> = env
-            .storage()
-            .instance()
-            .get(&key)
-            .unwrap_or_else(|| Vec::new(env));
-        for i in 0..existing.len() {
-            if existing.get(i).unwrap() == *address {
-                return Ok(());
-            }
-        }
-        if existing.len() >= MAX_ROLE_HOLDERS {
-            return Err(Error::RoleCapacityReached);
-        }
-        let mut holders = existing;
-        holders.push_back(address.clone());
-        env.storage().instance().set(&key, &holders);
-        Ok(())
-    }
-
-    /// Remove `address` from the ordered holder index for `role`, if present.
-    /// A no-op when the address is not currently indexed.
-    fn role_index_remove(env: &Env, role: RoleKind, address: &Address) {
-        let key = DataKeyExt::RoleHolders(role);
-        let existing: Vec<Address> = env
-            .storage()
-            .instance()
-            .get(&key)
-            .unwrap_or_else(|| Vec::new(env));
-        let mut holders = Vec::new(env);
-        let mut changed = false;
-        for i in 0..existing.len() {
-            let holder = existing.get(i).unwrap();
-            if holder == *address {
-                changed = true;
-            } else {
-                holders.push_back(holder);
-            }
-        }
-        if changed {
-            env.storage().instance().set(&key, &holders);
+        let mut resources: Vec<Resource> = Vec::new(&env);
+        if cap == 0 || cursor >= total {
+            return CatalogPage {
+                resources,
+                next_cursor: None,
+            };
         }
     }
 
-    /// The current admin, or `AdminNotSet` if `nominate_new_admin` has never
-    /// been called.
-    fn require_admin(env: &Env) -> Result<Address, Error> {
-        env.storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .ok_or(Error::AdminNotSet)
-    }
-
-    /// Both anchor entry points are verifier-gated; neither ever reports an
-    /// authorization problem as an `anchrfail` event, because an address that
-    /// cannot anchor must not be able to write to the event log either.
-    fn require_anchor_authority(env: &Env, service: &Address) -> Result<(), Error> {
-        service.require_auth();
-        if !Self::is_verifier(env.clone(), service.clone()) {
-            return Err(Error::NotVerifier);
-        }
-        Ok(())
-    }
-
-    /// Reverse index key for a receipt hash. The stored `(resource_id, buyer)`
-    /// pair identifies the purchase the hash already anchors, so a retry or
-    /// alternate hash cannot silently rebind it to a different purchase.
-    fn anchor_hash_key(receipt_hash: &String) -> (Symbol, String) {
-        (symbol_short!("anc_hash"), receipt_hash.clone())
-    }
-
-    /// The purchase currently bound to `receipt_hash`, if any.
-    fn anchor_hash_binding(env: &Env, receipt_hash: &String) -> Option<(String, Address)> {
-        let pair: (String, Address) = env
-            .storage()
-            .persistent()
-            .get(&Self::anchor_hash_key(receipt_hash))?;
-        let key = DataKey::PurchaseReceipt(pair.0.clone(), pair.1.clone());
-        let anchor: PurchaseReceiptAnchor = env.storage().persistent().get(&key)?;
-        (anchor.receipt_hash == *receipt_hash).then_some(pair)
-    }
-
-    /// The reason this `(resource_id, buyer)` anchor cannot be written, or
-    /// `None` when it can. A receipt hash already bound to a different pair is
-    /// the same `DuplicateReceipt` conflict as an anchored pair. Shared by
-    /// `anchor_purchase_receipt` (which turns it into an `Error`) and
-    /// `attempt_anchor_purchase_receipt` (which turns it into an `anchrfail`
-    /// event), so the two can never disagree about what counts as anchorable.
-    fn anchor_blocker(
-        env: &Env,
-        resource_id: &String,
-        buyer: &Address,
-        receipt_hash: &String,
-    ) -> Option<AnchorFailureReason> {
-        if !env
-            .storage()
-            .persistent()
-            .has(&DataKey::Resource(resource_id.clone()))
-        {
-            return Some(AnchorFailureReason::ResourceNotFound);
-        }
-        if receipt_hash.is_empty() || receipt_hash.len() > MAX_TX_HASH_LEN {
-            return Some(AnchorFailureReason::InvalidReceiptHash);
-        }
-        if env.storage().persistent().has(&DataKey::PurchaseReceipt(
-            resource_id.clone(),
-            buyer.clone(),
-        )) {
-            return Some(AnchorFailureReason::DuplicateReceipt);
-        }
-        if let Some((bound_res, bound_buyer)) = Self::anchor_hash_binding(env, receipt_hash) {
-            if &bound_res != resource_id || &bound_buyer != buyer {
-                return Some(AnchorFailureReason::DuplicateReceipt);
-            }
-        }
-        None
-    }
-
-    /// Persist an [`AnchorFailure`] for `(resource_id, buyer)` and emit
-    /// `anchrfail`, returning `Ok(false)` so callers can `return` it directly.
-    /// When the pair is already anchored the event is still emitted, but no
-    /// failure record is written: the conflict must not make
-    /// `get_anchor_failure` disagree with `get_purchase_receipt`. Otherwise the
-    /// newest reason replaces any earlier record. The record is the durable
-    /// half — the event alone is lost if the caller batches.
-    fn report_anchor_failure(
-        env: &Env,
-        resource_id: String,
-        buyer: Address,
-        receipt_hash: String,
-        reason: AnchorFailureReason,
-    ) -> Result<bool, Error> {
-        let anchor_key = DataKey::PurchaseReceipt(resource_id.clone(), buyer.clone());
-        let key = DataKey::AnchorFailure(resource_id.clone(), buyer.clone());
-        let failure = AnchorFailure {
-            resource_id: resource_id.clone(),
-            buyer,
-            receipt_hash,
-            reason,
-            ledger: env.ledger().sequence(),
-        };
-        if !env.storage().persistent().has(&anchor_key) {
-            env.storage().persistent().set(&key, &failure);
-            Self::bump_persistent(env, &key);
-        }
-        env.events()
-            .publish((symbol_short!("anchrfail"), resource_id), failure);
-        Ok(false)
-    }
-
-    /// Persist an anchor that `anchor_blocker` has already cleared and emit
-    /// the `anchor` event.
-    fn tier_ledgers(tier: LeaseTier) -> u32 {
-        match tier {
-            LeaseTier::Hour => LEASE_HOUR_LEDGERS,
-            LeaseTier::Day => LEASE_DAY_LEDGERS,
-            LeaseTier::Week => LEASE_WEEK_LEDGERS,
-        }
-    }
-
-    fn tier_price(price: i128, tier: LeaseTier) -> Result<i128, Error> {
+    /// The multiplier for `tier`: the admin-configured [`LeaseConfig`]
+    /// value when one has been set, otherwise the compile-time
+    /// `LEASE_*_MULTIPLIER` constant for that tier.
+    fn tier_price(env: &Env, price: i128, tier: LeaseTier) -> Result<i128, Error> {
+        let config = Self::load_lease_config(env);
         let multiplier = match tier {
-            LeaseTier::Hour => LEASE_HOUR_MULTIPLIER,
-            LeaseTier::Day => LEASE_DAY_MULTIPLIER,
-            LeaseTier::Week => LEASE_WEEK_MULTIPLIER,
+            LeaseTier::Hour => config.hour_multiplier,
+            LeaseTier::Day => config.day_multiplier,
+            LeaseTier::Week => config.week_multiplier,
         };
         price.checked_mul(multiplier).ok_or(Error::PriceExceedsMax)
+    }
+
+    /// The stored lease config, or the compile-time defaults when the admin
+    /// has never called `set_lease_config`.
+    fn load_lease_config(env: &Env) -> LeaseConfig {
+        env.storage()
+            .instance()
+            .get(&DataKeyExt::LeaseConfig)
+            .unwrap_or(LeaseConfig {
+                hour_multiplier: LEASE_HOUR_MULTIPLIER,
+                day_multiplier: LEASE_DAY_MULTIPLIER,
+                week_multiplier: LEASE_WEEK_MULTIPLIER,
+            })
     }
 
     /// `base` plus the duration of `tier`, or `InvalidPaymentTransition` when that
@@ -9577,80 +9350,37 @@ impl VaultRegistry {
             .ok_or(Error::InvalidPaymentTransition)
     }
 
-    fn lease_grants_access(env: &Env, lease: &Lease) -> bool {
-        lease.state == LeaseState::Active && env.ledger().sequence() < lease.expiry_ledger
-    }
+        let next_cursor = if end < total { Some(end) } else { None };
 
-    /// A lease is always addressed by `(resource_id, holder)`. Refuse to write
-    /// through that key when the stored record claims a different binding, so
-    /// renewal cannot silently move a lease to another resource or holder.
-    fn require_lease_binding(
-        lease: &Lease,
-        resource_id: &String,
-        holder: &Address,
-    ) -> Result<(), Error> {
-        if &lease.holder != holder || &lease.resource_id != resource_id {
-            return Err(Error::Unauthorized);
+        CatalogPage {
+            resources,
+            next_cursor,
         }
-        Ok(())
     }
 
-    /// Validation and storage shared by `buy_lease` and `record_lease`.
-    /// A stored record whose binding disagrees with the key is rejected rather
-    /// than overwritten, so replacement leases cannot inherit a stale binding.
-    fn write_lease(
-        env: &Env,
-        holder: Address,
+    /// Record a payment receipt for a resource and index it under that resource.
+    pub fn record_payment(
+        env: Env,
         resource_id: String,
-        tier: LeaseTier,
+        payer: Address,
         amount: i128,
-        tx_hash: String,
-        state: LeaseState,
-    ) -> Result<Lease, Error> {
-        Self::require_not_paused(env)?;
-        Self::require_payment_not_paused(env)?;
-        Self::validate_resource_id(&resource_id)?;
-        Self::validate_payment_amount(amount)?;
-        Self::validate_tx_hash(&tx_hash)?;
+    ) -> Result<PaymentReceipt, Error> {
+        payer.require_auth();
 
         let resource = Self::load(env, &resource_id)?;
         if resource.state != ResourceState::Listed {
             return Err(Error::ResourceNotMutable);
         }
-        if amount != Self::tier_price(resource.price, tier)? {
+        if amount != Self::tier_price(env, resource.price, tier)? {
             return Err(Error::PaymentAmountMismatch);
         }
 
-        let key = DataKey::Lease(resource_id.clone(), holder.clone());
-        if let Some(existing) = env.storage().persistent().get::<DataKey, Lease>(&key) {
-            Self::require_lease_binding(&existing, &resource_id, &holder)?;
-            let still_open =
-                existing.state == LeaseState::Pending || Self::lease_grants_access(env, &existing);
-            if still_open {
-                return Err(Error::AlreadyRegistered);
-            }
+        let resource_key = DataKey::Resource(resource_id.clone());
+        if !env.storage().persistent().has(&resource_key) {
+            return Err(Error::NotFound);
         }
 
-        let now = env.ledger().sequence();
-        let lease = Lease {
-            resource_id: resource_id.clone(),
-            holder,
-            tier,
-            start_ledger: now,
-            expiry_ledger: now.saturating_add(Self::tier_ledgers(tier)),
-            amount,
-            tx_hash,
-            state,
-            recorded_at: now,
-        };
-        env.storage().persistent().set(&key, &lease);
-        Self::bump_persistent(env, &key);
-
-        // Maintain the holder-scoped index used by `list_holder_leases`.
-        // Re-purchasing an expired/revoked lease reuses its existing slot, so
-        // the index stays duplicate-free and the cursor remains deterministic.
-        let index_key = DataKey::HolderLeaseIndex(lease.holder.clone());
-        let mut index: Vec<String> = env
+        let receipt_id: u64 = env
             .storage()
             .persistent()
             .get(&index_key)
@@ -9666,6 +9396,30 @@ impl VaultRegistry {
             index.push_back(lease.resource_id.clone());
             env.storage().persistent().set(&index_key, &index);
             Self::bump_persistent(env, &index_key);
+        }
+
+        // Maintain the resource-scoped index used by `list_leases_by_resource`,
+        // with the same duplicate-free slot reuse as the holder index so the
+        // cursor stays deterministic across re-purchases.
+        let resource_index_key = DataKeyExt::ResourceLeaseIndex(lease.resource_id.clone());
+        let mut holders: Vec<Address> = env
+            .storage()
+            .persistent()
+            .get(&resource_index_key)
+            .unwrap_or_else(|| Vec::new(env));
+        let mut seen_holder = false;
+        for position in 0..holders.len() {
+            if holders.get(position).unwrap() == lease.holder {
+                seen_holder = true;
+                break;
+            }
+        }
+        if !seen_holder {
+            holders.push_back(lease.holder.clone());
+            env.storage()
+                .persistent()
+                .set(&resource_index_key, &holders);
+            Self::bump_persistent(env, &resource_index_key);
         }
 
         // Track the resource price for the active-lease fee-config guard (#991).
@@ -9711,501 +9465,254 @@ impl VaultRegistry {
         attempts
     }
 
-    fn counted_anchor_failure(
-        env: &Env,
-        resource_id: String,
-        buyer: Address,
-        receipt_hash: String,
-        reason: AnchorFailureReason,
-    ) -> Result<bool, Error> {
-        let attempts = Self::count_rejected_anchor_attempt(env, &resource_id, &buyer);
-        let failure = AnchorFailure {
+        let receipt = PaymentReceipt {
+            id: receipt_id,
             resource_id: resource_id.clone(),
-            buyer: buyer.clone(),
-            receipt_hash,
-            reason,
-            ledger: env.ledger().sequence(),
+            payer,
+            amount,
+            created_at: env.ledger().timestamp(),
         };
-        let failure_key = DataKey::AnchorFailure(resource_id.clone(), buyer.clone());
-        env.storage().persistent().set(&failure_key, &failure);
-        Self::bump_persistent(env, &failure_key);
-        env.events()
-            .publish((symbol_short!("anchrfail"), resource_id.clone()), failure);
-        if attempts.attempts >= MAX_ANCHOR_ATTEMPTS {
-            env.events()
-                .publish((symbol_short!("anchrxhst"), resource_id, buyer), attempts);
-        }
-        Ok(false)
-    }
 
-    fn anchor_attempts_state(env: &Env, key: &DataKey) -> AnchorAttempts {
+        let receipt_key = DataKey::Receipt(receipt_id);
+        env.storage().persistent().set(&receipt_key, &receipt);
+        bump_persistent(&env, &receipt_key);
+
         env.storage()
             .persistent()
-            .get(key)
-            .unwrap_or(AnchorAttempts {
-                attempts: 0,
-                last_attempt_ledger: 0,
-            })
-    }
+            .set(&DataKey::NextReceiptId, &receipt_id);
+        bump_persistent(&env, &DataKey::NextReceiptId);
 
-    fn write_anchor(env: &Env, resource_id: String, buyer: Address, receipt_hash: String) {
-        // A written anchor ends the pair's retry history.
-        env.storage()
-            .persistent()
-            .remove(&DataKey::AnchorAttempts(resource_id.clone(), buyer.clone()));
-        let key = DataKey::PurchaseReceipt(resource_id.clone(), buyer.clone());
-        if let Some(prev) = env
+        let mut receipt_ids: Vec<u64> = env
             .storage()
             .persistent()
-            .get::<DataKey, PurchaseReceiptAnchor>(&key)
-        {
-            // An admin override changes the pair's hash: release the old hash
-            // so it cannot keep blocking the purchase it no longer anchors.
-            let previous_key = Self::anchor_hash_key(&prev.receipt_hash);
-            if prev.receipt_hash != receipt_hash
-                && env.storage().persistent().get(&previous_key)
-                    == Some((resource_id.clone(), buyer.clone()))
-            {
-                env.storage().persistent().remove(&previous_key);
-            }
-        }
-        let hash_key = Self::anchor_hash_key(&receipt_hash);
+            .get(&DataKey::ReceiptIds)
+            .unwrap_or_else(|| Vec::new(&env));
+        receipt_ids.push_back(receipt_id);
         env.storage()
             .persistent()
-            .set(&hash_key, &(resource_id.clone(), buyer.clone()));
-        Self::bump_persistent(env, &hash_key);
-        let anchor = PurchaseReceiptAnchor {
-            resource_id: resource_id.clone(),
-            buyer: buyer.clone(),
-            receipt_hash,
-            ledger: env.ledger().sequence(),
-        };
-        env.storage().persistent().set(&key, &anchor);
-        Self::bump_persistent(env, &key);
-        // An anchor existing means the pair is no longer failing. Clearing here
-        // keeps `get_anchor_failure` and `get_purchase_receipt` from ever
-        // disagreeing, whichever of the three write paths produced the anchor.
-        let failure_key = DataKey::AnchorFailure(resource_id.clone(), buyer);
-        if env.storage().persistent().has(&failure_key) {
-            env.storage().persistent().remove(&failure_key);
-        }
-        env.events()
-            .publish((symbol_short!("anchor"), resource_id), anchor);
-    }
+            .set(&DataKey::ReceiptIds, &receipt_ids);
+        bump_persistent(&env, &DataKey::ReceiptIds);
 
-    /// Return `ContractPaused` if the emergency pause flag is set.
-    ///
-    /// Every write method calls this at its entry point. Read-only methods
-    /// never call it, so they remain available while the registry is paused.
-    fn require_not_paused(env: &Env) -> Result<(), Error> {
-        if Self::pause_is_active(env) {
-            Err(Error::ContractPaused)
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Return whether the registry is paused after applying any scheduled
-    /// deadline. Expired deadlines are treated as resumed without requiring a
-    /// separate transaction to clear the stored state.
-    ///
-    /// Once a scheduled deadline is observed expired, the pause is cleared
-    /// immediately so a later ledger-timestamp rollback cannot reactivate it:
-    /// the effective pause state must never oscillate once the deadline has
-    /// passed. Deadline equality (`pause_until == timestamp`) counts as
-    /// expired, matching `set_paused_until`'s "at or before now resumes"
-    /// rule.
-    /// Bumps the instance storage TTL to keep pause entries alive for active monitors.
-    // Every pause/unpause entry point must enforce its scope's administrator
-    // role before mutating state or emitting events; unauthorized calls are no-ops.
-    fn pause_is_active(env: &Env) -> bool {
-        let paused = env
+        // Index the receipt id by resource for per-resource enumeration.
+        let index_key = DataKey::PaymentIndex(resource_id);
+        let mut index: Vec<u64> = env
             .storage()
-            .instance()
-            .get::<DataKey, bool>(&DataKey::Paused)
-            .unwrap_or(false);
+            .persistent()
+            .get(&index_key)
+            .unwrap_or_else(|| Vec::new(&env));
+        index.push_back(receipt_id);
+        env.storage().persistent().set(&index_key, &index);
+        bump_persistent(&env, &index_key);
 
-        if !paused {
-            // Still bump TTL on read to keep the entry alive
-            Self::bump_instance(env);
-            return false;
-        }
-
-        let result = env
-            .storage()
-            .instance()
-            .get::<DataKey, u64>(&DataKey::PauseUntil)
-            .map(|pause_until| {
-                if pause_until > env.ledger().timestamp() {
-                    true
-                } else {
-                    // Deadline reached: latch the expiry by clearing the
-                    // scheduled pause so a timestamp rollback cannot
-                    // reactivate it.
-                    env.storage().instance().set(&DataKey::Paused, &false);
-                    env.storage().instance().remove(&DataKey::PauseUntil);
-                    false
-                }
-            })
-            .unwrap_or(true);
-
-        // Bump TTL on read to keep pause entries alive for active monitors
-        Self::bump_instance(env);
-        result
+        Ok(receipt)
     }
 
-    fn require_payment_not_paused(env: &Env) -> Result<(), Error> {
-        if Self::payment_pause_is_active(env) {
-            Err(Error::ContractPaused)
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Return whether payment operations are paused after applying any scheduled
-    /// deadline. Expired deadlines are treated as resumed without requiring a
-    /// separate transaction to clear the stored state.
-    /// Bumps the instance storage TTL to keep pause entries alive for active monitors.
-    fn payment_pause_is_active(env: &Env) -> bool {
-        let paused = env
-            .storage()
-            .instance()
-            .get::<DataKeyExt, bool>(&DataKeyExt::PaymentPaused)
-            .unwrap_or(false);
-
-        if !paused {
-            // Still bump TTL on read to keep the entry alive
-            Self::bump_instance(env);
-            return false;
-        }
-
-        let result = env
-            .storage()
-            .instance()
-            .get::<DataKeyExt, u64>(&DataKeyExt::PaymentPauseUntil)
-            .map(|pause_until| pause_until > env.ledger().timestamp())
-            .unwrap_or(true);
-
-        // Bump TTL on read to keep pause entries alive for active monitors
-        Self::bump_instance(env);
-        result
-    }
-
-    /// Normalize a tag for storage and index keying: trim ASCII whitespace and
-    /// lowercase ASCII letters.
-    fn normalize_tag(env: &Env, tag: &String) -> String {
-        let len = tag.len() as usize;
-        let mut buf = alloc::vec![0u8; len];
-        tag.copy_into_slice(&mut buf);
-        let mut start = 0;
-        let mut end = buf.len();
-        while start < end && buf[start].is_ascii_whitespace() {
-            start += 1;
-        }
-        while end > start && buf[end - 1].is_ascii_whitespace() {
-            end -= 1;
-        }
-        let mut normalized = alloc::vec::Vec::with_capacity(end - start);
-        for mut b in buf[start..end].iter().copied() {
-            if b.is_ascii_uppercase() {
-                b = b.to_ascii_lowercase();
-            }
-            normalized.push(b);
-        }
-        // The host validates UTF-8 when the bytes are handed to it
-        // (`string_new_from_slice`), so the normalized bytes can be passed
-        // straight through: trimming ASCII whitespace and lowercasing ASCII
-        // letters cannot invalidate the original UTF-8.
-        String::from_bytes(env, &normalized)
-    }
-
-    fn load_top_tags(env: &Env) -> Vec<TagPopularity> {
+    /// Fetch a payment receipt by id.
+    pub fn get_payment(env: Env, receipt_id: u64) -> Result<PaymentReceipt, Error> {
         env.storage()
-            .instance()
-            .get(&DataKey::TopTags)
-            .unwrap_or_else(|| Vec::new(env))
+            .persistent()
+            .get(&DataKey::Receipt(receipt_id))
+            .ok_or(Error::NotFound)
     }
 
-    fn tag_popularity_precedes(left: &TagPopularity, right: &TagPopularity) -> bool {
-        if left.count != right.count {
-            return left.count > right.count;
-        }
-        Self::string_bytes(&left.tag) < Self::string_bytes(&right.tag)
+    /// Paginated listing of all payment receipt ids.
+    pub fn list_payments(env: Env, cursor: u32, limit: u32) -> IdPage {
+        let ids: Vec<u64> = env
+            .storage()
+            .persistent()
+            .get(&DataKey::ReceiptIds)
+            .unwrap_or_else(|| Vec::new(&env));
+        paginate_ids(&env, &ids, cursor, limit)
     }
 
-    fn update_top_tags(env: &Env, tag: &String, count: u32) {
-        let mut top = Self::load_top_tags(env);
-        let mut existing = None;
-        for i in 0..top.len() {
-            if top.get(i).unwrap().tag == *tag {
-                existing = Some(i);
-                break;
-            }
-        }
-        if let Some(index) = existing {
-            top.remove_unchecked(index);
-        }
-
-        let candidate = TagPopularity {
-            tag: tag.clone(),
-            count,
-        };
-        let mut insert_at = top.len();
-        for i in 0..top.len() {
-            if Self::tag_popularity_precedes(&candidate, &top.get(i).unwrap()) {
-                insert_at = i;
-                break;
-            }
-        }
-
-        if existing.is_some() || top.len() < TOP_TAGS_CAP || insert_at < top.len() {
-            let mut next: Vec<TagPopularity> = Vec::new(env);
-            for i in 0..top.len() {
-                if i == insert_at {
-                    next.push_back(candidate.clone());
-                }
-                next.push_back(top.get(i).unwrap());
-            }
-            if insert_at == top.len() {
-                next.push_back(candidate);
-            }
-            if next.len() > TOP_TAGS_CAP {
-                next.remove_unchecked(TOP_TAGS_CAP);
-            }
-            env.storage().instance().set(&DataKey::TopTags, &next);
-        }
-    }
-
-    fn increment_tag_popularity(env: &Env, tags: &Vec<String>) {
-        if tags.is_empty() {
-            return;
-        }
-
-        for i in 0..tags.len() {
-            let raw_tag = tags.get(i).unwrap();
-            let norm = Self::normalize_tag(env, &raw_tag);
-            let count_key = DataKey::TagCount(norm.clone());
-            let current: u32 = env.storage().instance().get(&count_key).unwrap_or(0);
-            let next = current.saturating_add(1);
-            env.storage().instance().set(&count_key, &next);
-            Self::update_top_tags(env, &norm, next);
-        }
-        Self::bump_instance(env);
-    }
-
-    /// Add `id` to the `TagIndex` entry for each tag in `tags`.
-    fn tag_index_add(env: &Env, tags: &Vec<String>, id: &String) {
-        for i in 0..tags.len() {
-            let raw_tag = tags.get(i).unwrap();
-            let norm = Self::normalize_tag(env, &raw_tag);
-            let idx_key = DataKey::TagIndex(norm);
-            let mut list: Vec<String> = env
-                .storage()
-                .persistent()
-                .get::<DataKey, Vec<String>>(&idx_key)
-                .unwrap_or_else(|| Vec::new(env));
-            // Avoid duplicates: only add if not already present.
-            let mut already = false;
-            for j in 0..list.len() {
-                if list.get(j).unwrap() == *id {
-                    already = true;
-                    break;
-                }
-            }
-            if !already {
-                list.push_back(id.clone());
-                env.storage().persistent().set(&idx_key, &list);
-                Self::bump_persistent(env, &idx_key);
-            }
-        }
-    }
-
-    /// Split a tag replacement into the normalized tags the resource stops
-    /// carrying (`removed`) and the ones it starts carrying (`added`). Tags in
-    /// both sets appear in neither, so their `TagIndex` entries are left
-    /// untouched. `prev` is re-normalized so legacy, non-normalized stored
-    /// tags diff correctly against the already-normalized `next`.
-    fn tag_set_delta(
-        env: &Env,
-        prev: &Vec<String>,
-        next: &Vec<String>,
-    ) -> (Vec<String>, Vec<String>) {
-        let mut prev_norm: Vec<String> = Vec::new(env);
-        for i in 0..prev.len() {
-            let tag = Self::normalize_tag(env, &prev.get(i).unwrap());
-            if !prev_norm.contains(&tag) {
-                prev_norm.push_back(tag);
-            }
-        }
-        let mut removed: Vec<String> = Vec::new(env);
-        for i in 0..prev_norm.len() {
-            let tag = prev_norm.get(i).unwrap();
-            if !next.contains(&tag) {
-                removed.push_back(tag);
-            }
-        }
-        let mut added: Vec<String> = Vec::new(env);
-        for i in 0..next.len() {
-            let tag = next.get(i).unwrap();
-            if !prev_norm.contains(&tag) {
-                added.push_back(tag);
-            }
-        }
-        (removed, added)
-    }
-
-    /// Remove `id` from the `TagIndex` entry for each tag in `tags`.
-    fn tag_index_remove(env: &Env, tags: &Vec<String>, id: &String) {
-        for i in 0..tags.len() {
-            let raw_tag = tags.get(i).unwrap();
-            let norm = Self::normalize_tag(env, &raw_tag);
-            let idx_key = DataKey::TagIndex(norm);
-            let existing: Vec<String> = env
-                .storage()
-                .persistent()
-                .get::<DataKey, Vec<String>>(&idx_key)
-                .unwrap_or_else(|| Vec::new(env));
-            let mut new_list: Vec<String> = Vec::new(env);
-            for j in 0..existing.len() {
-                let v = existing.get(j).unwrap();
-                if v != *id {
-                    new_list.push_back(v);
-                }
-            }
-            if new_list.is_empty() {
-                if env.storage().persistent().has(&idx_key) {
-                    env.storage().persistent().remove(&idx_key);
-                }
-            } else {
-                env.storage().persistent().set(&idx_key, &new_list);
-                Self::bump_persistent(env, &idx_key);
-            }
-        }
-    }
-
-    /// Shared registration body. Callers authorize `creator` themselves:
-    /// the single-resource entry points do it once per call and
-    /// `register_batch` once for the whole batch, so a second `require_auth`
-    /// here would be rejected by the host as a duplicate authorization in
-    /// the same frame.
-    #[allow(clippy::too_many_arguments)]
-    fn register_internal(
+    /// Paginated listing of payment receipt ids for a single resource.
+    pub fn list_payments_by_resource(
         env: Env,
-        creator: Address,
         id: String,
-        price: i128,
-        metadata: String,
-        tags: Vec<String>,
-        content_hash: Option<String>,
-        memo_hash: Option<BytesN<32>>,
-    ) -> Result<(), Error> {
-        Self::ensure_valid_address(&env, &creator)?;
-        Self::require_not_paused(&env)?;
-        Self::validate_price(&env, price)?;
-        Self::validate_resource_id(&id)?;
-        Self::validate_metadata_pointer(&metadata)?;
-        let norm_tags = Self::normalize_and_validate_tags(&env, &tags)?;
-        if Self::is_reserved_id(&id) {
-            return Err(Error::ReservedId);
-        }
-        let content_hash = match content_hash {
-            Some(ref hash) => Some(Self::normalize_content_hash(&env, hash)?),
-            None => None,
-        };
-        let key = DataKey::Resource(id.clone());
-        if env.storage().persistent().has(&key) {
-            return Err(Error::AlreadyRegistered);
-        }
-
-        let count: u32 = env.storage().instance().get(&DataKey::Count).unwrap_or(0);
-        let next_count = count.checked_add(1).ok_or(Error::CountOverflow)?;
-
-        let cur = Self::creator_count(&env, &creator);
-        let next_creator_count = cur.checked_add(1).ok_or(Error::CountOverflow)?;
-
-        let current_listed: u32 = env
+        cursor: u32,
+        limit: u32,
+    ) -> IdPage {
+        let ids: Vec<u64> = env
             .storage()
-            .instance()
-            .get(&DataKey::ListedCount)
-            .unwrap_or(0);
-        let _next_listed = current_listed.checked_add(1).ok_or(Error::CountOverflow)?;
-
-        let current_creator_listed = Self::creator_listed(&env, &creator);
-        let _next_creator_listed = current_creator_listed
-            .checked_add(1)
-            .ok_or(Error::CountOverflow)?;
-
-        let now = env.ledger().sequence();
-        let resource = Resource {
-            id: id.clone(),
-            creator: creator.clone(),
-            price,
-            metadata: metadata.clone(),
-            listed: true,
-            state: ResourceState::Listed,
-            tags: norm_tags.clone(),
-            verified: VerificationStatus::Pending,
-            frozen: false,
-            metadata_frozen_at: None,
-            created_at: now,
-            updated_at: now,
-            dispute_flag: DisputeFlag::NoFlag,
-            schema_version: RESOURCE_SCHEMA_VERSION,
-            version: 1,
-            content_hash: content_hash.clone(),
-            royalty_recipient: None,
-        };
-        env.storage().persistent().set(&key, &resource);
-        Self::bump_persistent(&env, &key);
-
-        // New resources start Listed — track in the listed count indexes.
-        Self::bump_listed_count(&env, 1);
-        Self::bump_creator_listed_count(&env, &creator, 1);
-
-        let idx_key = DataKey::Index(count);
-        env.storage().persistent().set(&idx_key, &id);
-        Self::bump_persistent(&env, &idx_key);
-        env.storage().instance().set(&DataKey::Count, &next_count);
-        Self::bump_instance(&env);
-
-        Self::append_to_creator_index(&env, &creator, id.clone());
-
-        Self::set_creator_count(&env, &creator, next_creator_count);
-
-        // Maintain tag index: add id to each tag's index entry.
-        Self::tag_index_add(&env, &norm_tags, &id);
-        Self::increment_tag_popularity(&env, &norm_tags);
-
-        let event = RegisterEvent {
-            id: id.clone(),
-            creator: creator.clone(),
-            price,
-            metadata,
-            listed: true,
-            tags: norm_tags,
-            content_hash,
-        };
-        env.events()
-            .publish((symbol_short!("register"), id.clone()), event);
-
-        if let Some(memo) = memo_hash {
-            let memo_key = DataKey::MemoHash(id.clone());
-            env.storage().persistent().set(&memo_key, &memo);
-            Self::bump_persistent(&env, &memo_key);
-            env.events().publish((symbol_short!("regmemo"), id), memo);
-        }
-        Ok(())
+            .persistent()
+            .get(&DataKey::PaymentIndex(id))
+            .unwrap_or_else(|| Vec::new(&env));
+        paginate_ids(&env, &ids, cursor, limit)
     }
 }
 
-// The TTL policy constants are private (they are policy, not API), so the tests
-// reach them through these aliases. See `contracts/vault-registry/README.md`
-// ("Storage TTL threshold constants") for what each one means.
-#[cfg(test)]
-pub(crate) const TTL_DAY_IN_LEDGERS: u32 = DAY_IN_LEDGERS;
-#[cfg(test)]
-pub(crate) const TTL_BUMP_AMOUNT: u32 = BUMP_AMOUNT;
-#[cfg(test)]
-pub(crate) const TTL_LIFETIME_THRESHOLD: u32 = LIFETIME_THRESHOLD;
+fn paginate_ids(env: &Env, ids: &Vec<u64>, cursor: u32, limit: u32) -> IdPage {
+    let total = ids.len();
+    let cap = if limit == 0 {
+        0
+    } else if limit > LIST_PAGE_CAP {
+        LIST_PAGE_CAP
+    } else {
+        limit
+    };
 
-mod test;
+    let mut page: Vec<u64> = Vec::new(env);
+    if cap == 0 || cursor >= total {
+        return IdPage {
+            ids: page,
+            next_cursor: None,
+        };
+    }
+
+    let end = core::cmp::min(cursor.saturating_add(cap), total);
+    let mut i = cursor;
+    while i < end {
+        page.push_back(ids.get(i).unwrap());
+        i += 1;
+    }
+
+    let next_cursor = if end < total { Some(end) } else { None };
+
+    IdPage {
+        ids: page,
+        next_cursor,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::Env;
+
+    fn setup(env: &Env) -> (VaultRegistryClient<'_>, Address) {
+        let contract_id = env.register(VaultRegistry, ());
+        let client = VaultRegistryClient::new(env, &contract_id);
+        let owner = Address::generate(env);
+        (client, owner)
+    }
+
+    fn create_resource(client: &VaultRegistryClient<'_>, owner: &Address, id: &str) {
+        client.create_resource(
+            owner,
+            &String::from_str(&client.env, id),
+            &String::from_str(&client.env, "Resource"),
+        );
+    }
+
+    fn pay(client: &VaultRegistryClient<'_>, resource: &str, payer: &Address, amount: i128) {
+        client.record_payment(&String::from_str(&client.env, resource), payer, &amount);
+    }
+
+    #[test]
+    fn records_payments_and_indexes_per_resource() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, owner) = setup(&env);
+        let payer = Address::generate(&env);
+
+        create_resource(&client, &owner, "res-a");
+        create_resource(&client, &owner, "res-b");
+
+        pay(&client, "res-a", &payer, 10);
+        pay(&client, "res-b", &payer, 20);
+        pay(&client, "res-a", &payer, 30);
+
+        let page_a = client.list_payments_by_resource(&String::from_str(&env, "res-a"), &0, &10);
+        assert_eq!(page_a.ids.len(), 2);
+        assert_eq!(page_a.ids.get(0).unwrap(), 1);
+        assert_eq!(page_a.ids.get(1).unwrap(), 3);
+        assert_eq!(page_a.next_cursor, None);
+
+        let page_b = client.list_payments_by_resource(&String::from_str(&env, "res-b"), &0, &10);
+        assert_eq!(page_b.ids.len(), 1);
+        assert_eq!(page_b.ids.get(0).unwrap(), 2);
+        assert_eq!(page_b.next_cursor, None);
+    }
+
+    #[test]
+    fn paginates_by_resource_with_cursors_and_limits() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, owner) = setup(&env);
+        let payer = Address::generate(&env);
+
+        create_resource(&client, &owner, "res");
+        for _ in 0..5 {
+            pay(&client, "res", &payer, 1);
+        }
+
+        let id = String::from_str(&env, "res");
+
+        let first = client.list_payments_by_resource(&id, &0, &2);
+        assert_eq!(first.ids.len(), 2);
+        assert_eq!(first.ids.get(0).unwrap(), 1);
+        assert_eq!(first.ids.get(1).unwrap(), 2);
+        assert_eq!(first.next_cursor, Some(2));
+
+        let second = client.list_payments_by_resource(&id, &2, &2);
+        assert_eq!(second.ids.len(), 2);
+        assert_eq!(second.ids.get(0).unwrap(), 3);
+        assert_eq!(second.ids.get(1).unwrap(), 4);
+        assert_eq!(second.next_cursor, Some(4));
+
+        let third = client.list_payments_by_resource(&id, &4, &2);
+        assert_eq!(third.ids.len(), 1);
+        assert_eq!(third.ids.get(0).unwrap(), 5);
+        assert_eq!(third.next_cursor, None);
+
+        // Limit larger than remaining returns the rest with no next cursor.
+        let tail = client.list_payments_by_resource(&id, &3, &10);
+        assert_eq!(tail.ids.len(), 2);
+        assert_eq!(tail.ids.get(0).unwrap(), 4);
+        assert_eq!(tail.ids.get(1).unwrap(), 5);
+        assert_eq!(tail.next_cursor, None);
+    }
+
+    #[test]
+    fn unknown_resource_returns_empty_page() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, _owner) = setup(&env);
+
+        let page = client.list_payments_by_resource(&String::from_str(&env, "missing"), &0, &10);
+        assert_eq!(page.ids.len(), 0);
+        assert_eq!(page.next_cursor, None);
+    }
+
+    #[test]
+    fn out_of_range_cursor_and_zero_limit_are_safe() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, owner) = setup(&env);
+        let payer = Address::generate(&env);
+
+        create_resource(&client, &owner, "res");
+        pay(&client, "res", &payer, 1);
+        pay(&client, "res", &payer, 2);
+
+        let id = String::from_str(&env, "res");
+
+        let beyond = client.list_payments_by_resource(&id, &10, &5);
+        assert_eq!(beyond.ids.len(), 0);
+        assert_eq!(beyond.next_cursor, None);
+
+        let zero = client.list_payments_by_resource(&id, &0, &0);
+        assert_eq!(zero.ids.len(), 0);
+        assert_eq!(zero.next_cursor, None);
+    }
+
+    #[test]
+    fn limit_is_clamped_to_page_cap() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let (client, owner) = setup(&env);
+        let payer = Address::generate(&env);
+
+        create_resource(&client, &owner, "res");
+        let total = LIST_PAGE_CAP + 5;
+        for _ in 0..total {
+            pay(&client, "res", &payer, 1);
+        }
+
+        let id = String::from_str(&env, "res");
+        let page = client.list_payments_by_resource(&id, &0, &1000);
+        assert_eq!(page.ids.len(), LIST_PAGE_CAP);
+        assert_eq!(page.next_cursor, Some(LIST_PAGE_CAP));
+    }
+}

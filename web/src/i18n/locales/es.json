@@ -42,5 +42,51 @@
   "language": {
     "switch_to": "English",
     "label": "Idioma"
+  },
+  "wallet": {
+    "restoring": "Restaurando conexión de billetera…",
+    "connect": "Conectar billetera",
+    "disconnect": "Desconectar billetera",
+    "disconnect_label": "Desconectar"
+  },
+  "catalog_search": {
+    "search_placeholder": "Buscar por título…",
+    "search_label": "Buscar recursos",
+    "filter_status_label": "Filtrar por estado de verificación",
+    "status_all": "Todos los estados",
+    "status_verified": "Verificado",
+    "status_pending": "Pendiente",
+    "status_rejected": "Rechazado",
+    "filter_type_label": "Filtrar por tipo de recurso",
+    "type_all": "Todos los tipos",
+    "type_file": "Archivo",
+    "type_link": "Enlace",
+    "price_label": "Precio",
+    "price_min_label": "Precio mínimo en USDC",
+    "price_min_placeholder": "Mín",
+    "price_max_label": "Precio máximo en USDC",
+    "price_max_placeholder": "Máx",
+    "price_unit": "USDC",
+    "clear_filters": "Limpiar filtros",
+    "results_listbox_label": "Resultados de búsqueda",
+    "result_count_one": "recurso",
+    "result_count_many": "recursos",
+    "result_of": "de"
+  },
+  "buy_modal": {
+    "title": "Comprar recurso",
+    "close": "Cerrar",
+    "price_label": "Precio",
+    "pays_to_label": "Paga a",
+    "wallet_required": "Conecta tu billetera Freighter para pagar, o usa Copiar URL abajo.",
+    "paying": "Aprueba en Freighter y espera la liquidación…",
+    "pay_button": "Pagar {{price}} USDC",
+    "payment_success": "Pago exitoso",
+    "open_resource": "Abrir recurso ↗",
+    "download": "Descargar {{filename}}",
+    "view_tx": "Ver transacción en Stellar Explorer ↗",
+    "no_tx_hash": "Liquidación confirmada. Hash de transacción no disponible para este pago.",
+    "try_again": "Intentar de nuevo",
+    "copy_url": "Copiar URL de acceso"
   }
 }

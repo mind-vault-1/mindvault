@@ -42,5 +42,51 @@
   "language": {
     "switch_to": "Español",
     "label": "Language"
+  },
+  "wallet": {
+    "restoring": "Restoring wallet connection…",
+    "connect": "Connect wallet",
+    "disconnect": "Disconnect wallet",
+    "disconnect_label": "Disconnect"
+  },
+  "catalog_search": {
+    "search_placeholder": "Search by title…",
+    "search_label": "Search resources",
+    "filter_status_label": "Filter by verification status",
+    "status_all": "All statuses",
+    "status_verified": "Verified",
+    "status_pending": "Pending",
+    "status_rejected": "Rejected",
+    "filter_type_label": "Filter by resource type",
+    "type_all": "All types",
+    "type_file": "File",
+    "type_link": "Link",
+    "price_label": "Price",
+    "price_min_label": "Minimum price in USDC",
+    "price_min_placeholder": "Min",
+    "price_max_label": "Maximum price in USDC",
+    "price_max_placeholder": "Max",
+    "price_unit": "USDC",
+    "clear_filters": "Clear filters",
+    "results_listbox_label": "Search results",
+    "result_count_one": "resource",
+    "result_count_many": "resources",
+    "result_of": "of"
+  },
+  "buy_modal": {
+    "title": "Buy resource",
+    "close": "Close",
+    "price_label": "Price",
+    "pays_to_label": "Pays to",
+    "wallet_required": "Connect your Freighter wallet to pay, or use Copy URL below.",
+    "paying": "Approve in Freighter and wait for settlement…",
+    "pay_button": "Pay {{price}} USDC",
+    "payment_success": "Payment successful",
+    "open_resource": "Open resource ↗",
+    "download": "Download {{filename}}",
+    "view_tx": "View transaction on Stellar Explorer ↗",
+    "no_tx_hash": "Settlement confirmed. Transaction hash unavailable for this payment.",
+    "try_again": "Try again",
+    "copy_url": "Copy access URL instead"
   }
 }

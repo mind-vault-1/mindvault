@@ -4965,12 +4965,23 @@ export async function verifyAttestation(
  * diverge from presets.
  */
 export function networkProfile(sections?: readonly string[]): string {
-  const profile = buildNetworkProfile(process.env, {
-    sections,
-    timeouts: describeTimeouts(TIMEOUTS),
-    retries: describeRetryPolicy(RETRY_POLICY),
-  }) as NetworkProfile;
-  return JSON.stringify(profile, null, 2);
+  try {
+    const profile = buildNetworkProfile(process.env, {
+      sections,
+      timeouts: describeTimeouts(TIMEOUTS),
+      retries: describeRetryPolicy(RETRY_POLICY),
+    }) as NetworkProfile;
+    return JSON.stringify(profile, null, 2);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw mcpError({
+      source: "api",
+      category: "validation",
+      summary: `Network profile failed: ${message}`,
+      detail: message,
+      action: "Pass only supported sections: network, endpoints, contracts, policies, diagnostics.",
+    });
+  }
 }
 
 // ── #883: Client config emitter ──────────────────────────────────────────────
@@ -5319,6 +5330,8 @@ async function executeTool(
           },
           onProgress,
         );
+      case "mindvault_publish_batch_preview":
+        return previewPublishBatch(args);
       case "mindvault_publish_batch": {
         const batchItems = rawRecord.items;
         if (!Array.isArray(batchItems) || batchItems.length === 0) {

@@ -16,6 +16,11 @@ import { Networks, type rpc } from "@stellar/stellar-sdk";
 import { Client as ContractClient } from "@stellar/stellar-sdk/contract";
 import type { AssembledTransaction } from "@stellar/stellar-sdk/contract";
 
+/**
+ * Network presets and helpers for parsing and resolving Stellar deployment
+ * networks (`testnet`, `mainnet`,
+ * `public`/`pubnet`) and their explorer, RPC, and passphrase settings.
+ */
 export {
   networks,
   parseStellarNetwork,
@@ -26,6 +31,10 @@ export {
   type ExplorerNetwork,
 } from "./networks.js";
 
+/**
+ * x402 network identifiers and helpers to normalize, infer, and validate the
+ * network configuration used by the registry client.
+ */
 export {
   X402_NETWORK_IDS,
   normalizeX402Network,
@@ -39,6 +48,10 @@ export {
   type NetworkValidationIssue,
 } from "./validateNetwork.js";
 
+/**
+ * Error codes, names, descriptions, and lookup helpers for the
+ * `vault-registry` contract.
+ */
 export {
   Errors,
   ERROR_DESCRIPTIONS,
@@ -49,6 +62,10 @@ export {
   type RegistryErrorName,
 } from "./errors.js";
 
+/**
+ * Helpers to compare the compiled client bindings with the methods deployed
+ * on the contract and report drift.
+ */
 export {
   REGISTRY_CLIENT_VERSION,
   getBindingMethodNames,
@@ -63,6 +80,10 @@ export {
   type DeployedMethodsQuery,
 } from "./bindingCheck.js";
 
+/**
+ * Resource schema version constants and a guard for checking whether a
+ * version is supported.
+ */
 export {
   CURRENT_RESOURCE_SCHEMA_VERSION,
   RESOURCE_SCHEMA_VERSION,
@@ -71,8 +92,10 @@ export {
   isSupportedResourceSchemaVersion,
 } from "./schemaVersion.js";
 
-// Re-export everything the bindings generator produced. The Client class,
-// the Resource type, error variants, and network defaults all flow through.
+/**
+ * Re-export everything the bindings generator produced. The Client class,
+ * the Resource type, error variants, and network defaults all flow through.
+ */
 export * from "./generated/index.js";
 
 import { Client, type Resource } from "./generated/index.js";
@@ -112,30 +135,15 @@ export function createRegistryClient(opts: RegistryClientOptions): Client {
   if (typeof (client as unknown as Record<string, unknown>).role_inventory_page !== "function") {
     (client as unknown as Record<string, unknown>).role_inventory_page = (
       args: any,
-      _methodOptions: any,
+      methodOptions: any,
     ) => (client as any).txFromJSON(JSON.stringify({ method: "role_inventory_page", ...args }));
-  }
-  if (typeof (client as unknown as Record<string, unknown>).lease_tiers !== "function") {
-    (client as unknown as Record<string, unknown>).lease_tiers = () =>
-      (client as any).txFromJSON(JSON.stringify({ method: "lease_tiers" }));
-  }
-  if (
-    typeof (client as unknown as Record<string, unknown>).creator_resource_state_count !==
-    "function"
-  ) {
-    (client as unknown as Record<string, unknown>).creator_resource_state_count = (args: any) =>
-      (client as any).txFromJSON(
-        JSON.stringify({ method: "creator_resource_state_count", ...args }),
-      );
-  }
-  if (typeof (client as unknown as Record<string, unknown>).payment_receipt_page !== "function") {
-    (client as unknown as Record<string, unknown>).payment_receipt_page = (args: any) =>
-      (client as any).txFromJSON(JSON.stringify({ method: "payment_receipt_page", ...args }));
   }
   return client;
 }
 
+/** Options for {@link getAttestationHash}. */
 export interface AttestationHashOptions extends RegistryClientOptions {
+  /** ID of the resource to read the attestation hash for. */
   resourceId: string;
 }
 
@@ -145,6 +153,16 @@ interface DeployedClientWithAttestationHash {
   get_attestation_hash?: AttestationHashMethod;
 }
 
+/**
+ * Reads the stored attestation hash for a resource from the deployed
+ * `vault-registry` contract.
+ *
+ * @param options - Contract ID, RPC URL, optional network passphrase and
+ * public key, and the resource ID to query.
+ * @returns The attestation hash, or null when the resource has none.
+ * @throws {Error} When the deployed contract does not expose
+ * `get_attestation_hash`.
+ */
 export async function getAttestationHash(options: AttestationHashOptions): Promise<string | null> {
   const client = await ContractClient.from({
     contractId: options.contractId,
@@ -163,6 +181,14 @@ export async function getAttestationHash(options: AttestationHashOptions): Promi
 /** Convenience alias so callers can write `VaultRegistryClient` if preferred. */
 export type VaultRegistryClient = Client;
 
+/**
+ * Lists a page of registered resources from the contract.
+ *
+ * @param client - Registry client created with {@link createRegistryClient}.
+ * @param start - Zero-based index of the first resource to return.
+ * @param limit - Maximum number of resources to return.
+ * @returns The page of resources.
+ */
 export async function listResources(
   client: Client,
   start: number,
