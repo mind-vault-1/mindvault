@@ -245,6 +245,117 @@ const SUCCESS_OUTCOMES: Record<string, () => ToolOutcome> = {
       ],
       summary: "RPC endpoints are healthy.",
     }),
+  mindvault_verify_receipt: () =>
+    json({
+      schema: "mindvault.receipt-verification/v1",
+      outcome: "valid",
+      valid: true,
+      fields: {
+        amount: {
+          field: "amount",
+          outcome: "valid",
+          value: "1.5",
+          expected: "1.5",
+          code: "ok",
+          message: "ok",
+        },
+        currency: {
+          field: "currency",
+          outcome: "valid",
+          value: "USDC",
+          expected: "USDC",
+          code: "ok",
+          message: "ok",
+        },
+        txHash: {
+          field: "txHash",
+          outcome: "valid",
+          value: TX,
+          expected: TX,
+          code: "ok",
+          message: "ok",
+        },
+        network: {
+          field: "network",
+          outcome: "valid",
+          value: NETWORK,
+          expected: NETWORK,
+          code: "ok",
+          message: "ok",
+        },
+        resourceId: {
+          field: "resourceId",
+          outcome: "valid",
+          value: "mock-1",
+          expected: "mock-1",
+          code: "ok",
+          message: "ok",
+        },
+      },
+      issues: [],
+      summary: "Receipt is valid.",
+    }),
+  mindvault_prepare_ownership_transfer: () =>
+    json({
+      resourceId: "mock-1",
+      newCreator: ADDRESS,
+      unsignedXdr: "AAAA",
+      networkPassphrase: "Test SDF Network ; September 2015",
+    }),
+  mindvault_state_diagnostics: () =>
+    json({
+      status: "ok",
+      stateFile: join(stateDir, "state.json"),
+      reason: null,
+      detail: null,
+      position: null,
+      quarantinePath: null,
+      writesBlocked: false,
+      detectedAt: null,
+      backups: [],
+      quarantinedFiles: [],
+      nextSteps: [],
+    }),
+  mindvault_cache_chain_diff: () =>
+    json({
+      context: {
+        profile: "default",
+        network: "testnet",
+        contractId: CONTRACT,
+        apiOrigin: BASE,
+        rpcUrl: "https://soroban-testnet.stellar.org",
+      },
+      cache: {
+        snapshotCount: 1,
+        cachedResourceCount: 1,
+        oldestSnapshotAt: "2026-01-01T00:00:00.000Z",
+        newestSnapshotAt: "2026-01-01T00:00:00.000Z",
+      },
+      requested: null,
+      compared: 1,
+      truncated: false,
+      counts: {
+        in_sync: 1,
+        drift: 0,
+        missing_onchain: 0,
+        missing_in_cache: 0,
+        not_found: 0,
+        lookup_failed: 0,
+      },
+      verdict: "in_sync",
+      results: [],
+      nextSteps: [],
+    }),
+  mindvault_upstream_health: () =>
+    json({
+      profile: "testnet",
+      expectedNetworkPassphrase: "Test SDF Network ; September 2015",
+      timeoutMs: 5000,
+      verdict: "healthy",
+      counts: { ok: 1, degraded: 0, down: 0, not_configured: 0, skipped: 0 },
+      upstreams: [],
+      summary: "Upstreams are healthy.",
+    }),
   mindvault_verify_deployment: () => {
     const manifest = DEFAULT_DEPLOYMENT_MANIFESTS.testnet!;
     const passphrase = "Test SDF Network ; September 2015";

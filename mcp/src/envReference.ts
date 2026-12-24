@@ -500,6 +500,14 @@ export const ENV_VAR_DOCS: EnvVarDoc[] = [
     values: ["1", "true", "yes", "on"],
     source: "mcp/src/mock.ts",
   },
+  {
+    name: "MINDVAULT_LOCAL_VALIDATION",
+    description:
+      "Enable the local validation report output mode for MCP tool calls. Development and tests only.",
+    default: "unset (local validation off)",
+    values: ["1", "true", "yes", "on"],
+    source: "mcp/src/localValidation.ts",
+  },
 ];
 
 /**

@@ -72,6 +72,13 @@ export const catalogSortValues = ["newest", "price_asc", "price_desc", "title"] 
 export const CATALOG_DEFAULT_LIMIT = 20;
 export const CATALOG_MAX_LIMIT = 100;
 
+/** Query params for GET /resources/recent (newest-first home page feed). */
+export const recentQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(CATALOG_MAX_LIMIT).optional(),
+  })
+  .strict();
+
 /** Query params for GET /resources (public catalog). */
 export const catalogQuerySchema = z
   .object({
