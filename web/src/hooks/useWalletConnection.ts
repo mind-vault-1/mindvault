@@ -22,6 +22,9 @@ const STORAGE_KEY = "mindvault-wallet-address";
  *
  * The address is written to localStorage on connect and removed on disconnect,
  * so it survives page reloads without requiring the user to re-approve.
+ *
+ * @returns The connection `status`, the connected `address` (or null), any
+ * `error`, and `connect` / `disconnect` functions.
  */
 export function useWalletConnection(): WalletState {
   const [status, setStatus] = useState<WalletStatus>("restoring");

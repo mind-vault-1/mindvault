@@ -17,6 +17,8 @@ export interface AsyncState<T> {
  *             cancel in-flight requests when the component unmounts or the
  *             dependency list changes.
  * @param deps Dependency array — same semantics as useEffect.
+ * @returns The async `status`, the resolved `data` (or null), any `error`, and
+ * a `retry` function that runs the async function again.
  */
 export function useAsync<T>(
   fn: (signal: AbortSignal) => Promise<T>,

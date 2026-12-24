@@ -36,11 +36,11 @@ fn record_refund(
 ) {
     client.record_creator_refund(
         creator,
-        &String::from_str(&env, refund_id),
+        &String::from_str(env, refund_id),
         payment_id,
         payer,
         &amount,
-        &String::from_str(&env, tx_hash),
+        &String::from_str(env, tx_hash),
     );
 }
 

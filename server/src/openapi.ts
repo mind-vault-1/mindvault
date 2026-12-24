@@ -19,6 +19,7 @@ export const openApiSpec = {
     { name: "Resources", description: "Resource publishing, browsing, and access" },
     { name: "Registry", description: "On-chain Soroban vault-registry" },
     { name: "Verify", description: "AI content originality verification (x402 paywalled)" },
+    { name: "Tags", description: "Popular resource tags" },
   ],
   components: {
     securitySchemes: {
@@ -447,6 +448,55 @@ export const openApiSpec = {
                 },
               },
             },
+            headers: {
+              "Cache-Control": {
+                schema: {
+                  type: "string",
+                  example: "public, max-age=30, stale-while-revalidate=60",
+                },
+                description: "Short public cache hint with stale-while-revalidate.",
+              },
+            },
+          },
+        },
+      },
+    },
+
+    "/tags/top": {
+      get: {
+        tags: ["Tags"],
+        summary: "Most used tags across listed resources",
+        operationId: "getTopTags",
+        parameters: [
+          {
+            name: "limit",
+            in: "query",
+            required: false,
+            schema: { type: "integer", minimum: 1, maximum: 50, default: 10 },
+            description: "Maximum number of tags to return (capped at 50)",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Top tags sorted by count descending",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      tag: { type: "string" },
+                      count: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid limit",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
           },
         },
       },
@@ -519,6 +569,13 @@ export const openApiSpec = {
                 schema: { type: "integer" },
                 description: "Offset to use for the next page. Omitted on the last page.",
               },
+              "Cache-Control": {
+                schema: {
+                  type: "string",
+                  example: "public, max-age=10, stale-while-revalidate=30",
+                },
+                description: "Short public cache hint with stale-while-revalidate.",
+              },
             },
           },
         },
@@ -590,6 +647,39 @@ export const openApiSpec = {
         },
       },
     },
+    "/resources/recent": {
+      get: {
+        tags: ["Resources"],
+        summary: "Get newest listed resources",
+        description:
+          "Returns listed resources sorted by creation time, newest first. " +
+          "Intended for the home page resource feed.",
+        operationId: "listRecentResources",
+        parameters: [
+          {
+            name: "limit",
+            in: "query",
+            required: false,
+            schema: { type: "integer", minimum: 1, maximum: 100, default: 20 },
+            description: "Max number of resources to return (1-100, default 20).",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Array of the newest listed resources.",
+            content: {
+              "application/json": {
+                schema: { type: "array", items: { $ref: "#/components/schemas/Resource" } },
+              },
+            },
+          },
+          "400": {
+            description: "Validation error",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
     "/resources/{id}/meta": {
       get: {
         tags: ["Resources"],
@@ -600,6 +690,15 @@ export const openApiSpec = {
           "200": {
             description: "Resource metadata",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Resource" } } },
+            headers: {
+              "Cache-Control": {
+                schema: {
+                  type: "string",
+                  example: "public, max-age=10, stale-while-revalidate=30",
+                },
+                description: "Short public cache hint with stale-while-revalidate.",
+              },
+            },
           },
           "404": {
             description: "Not found",
@@ -634,12 +733,28 @@ export const openApiSpec = {
         summary: "Access a resource (x402 paywalled)",
         operationId: "accessResource",
         description:
-          "Returns the resource content or a redirect URL after x402 payment. Responds with HTTP 402 if payment is missing.",
+          "Returns the resource content or a redirect URL after x402 payment. Responds with HTTP 402 if payment is missing. Never cached (Cache-Control: private, no-store).",
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
         security: [{ X402Payment: [] }],
         responses: {
-          "200": { description: "Resource content or link URL delivered" },
-          "402": { description: "Payment required (x402)" },
+          "200": {
+            description: "Resource content or link URL delivered",
+            headers: {
+              "Cache-Control": {
+                schema: { type: "string", example: "private, no-store" },
+                description: "Paywalled content is never cached.",
+              },
+            },
+          },
+          "402": {
+            description: "Payment required (x402)",
+            headers: {
+              "Cache-Control": {
+                schema: { type: "string", example: "private, no-store" },
+                description: "Paywall challenges are never cached.",
+              },
+            },
+          },
           "404": {
             description: "Not found or not listed",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },

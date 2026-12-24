@@ -12,7 +12,7 @@ the canonical list enforced by the contract tests. The generated Soroban spec
 carries method signatures but not event topics, so the two inputs are
 deliberately separate.
 
-**180 methods** and **49 event topics** as of last generation.
+**182 methods** and **49 event topics** as of last generation.
 
 ## Methods
 
@@ -223,7 +223,7 @@ of the binding's doc comment — read the generated file for the full contract.
 
 - **Arguments:** `{holder, resource_id, tier, amount, tx_hash}: {holder: string, resource_id: string, tier: LeaseTier, amount: i128, tx_hash: string}, options?: MethodOptions`
 - **Returns:** `AssembledTransaction<Result<Lease>>`
-- **Summary:** Renew an active, unexpired lease.
+- **Summary:** Renew an active, unexpired lease. The holder must authorize; `amount` must equal the exact current tier price, and renewal is rejected when the ledger reaches `expiry_ledger`. Each successful call adds the selected tier duration to the existing expiry and emits `leasernew`.
 
 ### `accept_admin`
 
@@ -717,6 +717,12 @@ of the binding's doc comment — read the generated file for the full contract.
 - **Returns:** `AssembledTransaction<Result<PaymentReceipt>>`
 - **Summary:** Fetch the most recent payment receipt recorded for `(resource_id, payer)`, resolved through the `PaymentIndex` secondary index.
 
+### `payment_receipt_page`
+
+- **Arguments:** `{resource_id, buyer, cursor, limit}: {resource_id: string, buyer: string, cursor: number, limit: number}, options?: MethodOptions`
+- **Returns:** `AssembledTransaction<Result<PaymentReceiptPage>>`
+- **Summary:** —
+
 ### `get_refunded_amount`
 
 - **Arguments:** `{payment_receipt_id}: {payment_receipt_id: string}, options?: MethodOptions`
@@ -788,6 +794,12 @@ of the binding's doc comment — read the generated file for the full contract.
 - **Arguments:** `{creator}: {creator: string}, options?: MethodOptions`
 - **Returns:** `AssembledTransaction<u32>`
 - **Summary:** Number of resources owned by `creator` that are currently in the `Listed` state.
+
+### `creator_resource_state_count`
+
+- **Arguments:** `{creator, state}: {creator: string, state: ResourceState}, options?: MethodOptions`
+- **Returns:** `AssembledTransaction<u32>`
+- **Summary:** —
 
 ### `get_attestation_hash`
 

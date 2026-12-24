@@ -13,7 +13,7 @@ For the server-side (non-MCP) variables, see
 [environment-variables.md](environment-variables.md), which remains the
 prose-level explanation of deployment configuration.
 
-**61 variables** as of last generation.
+**62 variables** as of last generation.
 
 ---
 
@@ -80,8 +80,9 @@ prose-level explanation of deployment configuration.
 | `MINDVAULT_USER_AGENT`                       | User-Agent header sent on outbound API calls.                                                                                                                                                                                                                                                                           | mindvault-mcp/1.0.0                                                           | —                                                                      | `mcp/src/httpTimeout.ts`           |
 | `MINDVAULT_AGENT_SECRET`                     | Stellar secret key used to derive the agent wallet when none is configured in the active profile. Prefer mindvault_setup_wallet; a secret in an environment variable is a last resort and never logged.                                                                                                                 | unset — the active profile's wallet is used                                   | —                                                                      | `mcp/src/runtime.ts`               |
 | `MINDVAULT_MOCK`                             | Contributor mock mode: every outbound HTTP call and on-chain lookup is replaced with deterministic in-memory responses. Development and tests only — never for production.                                                                                                                                              | unset (live mode)                                                             | 1 · true · yes · on                                                    | `mcp/src/mock.ts`                  |
+| `MINDVAULT_LOCAL_VALIDATION`                 | Enable the local validation report output mode for MCP tool calls. Development and tests only.                                                                                                                                                                                                                          | unset (local validation off)                                                  | 1 · true · yes · on                                                    | `mcp/src/localValidation.ts`       |
 
 ---
 
 _This file was generated from `mcp/src/envReference.ts` —
-61 variables._
+62 variables._

@@ -6,6 +6,7 @@ import { validate, validateFields } from "../middleware/validate.js";
 import {
   filePublishBodySchema,
   catalogQuerySchema,
+  recentQuerySchema,
   linkPublishSchema,
   registerResourceSchema,
   preparePriceSchema,
@@ -20,6 +21,7 @@ import {
   createLinkResource,
   listCatalog,
   countCatalog,
+  listRecentResources,
   getResourceMeta,
   getVerificationDetails,
   delistResource,
@@ -44,6 +46,11 @@ import {
   submitSignedTx,
 } from "../services/registryClient.js";
 import { parsePayerFromXPayment } from "../lib/parseXPayment.js";
+import {
+  NO_STORE_CACHE_CONTROL,
+  PUBLIC_READ_CACHE_CONTROL,
+  noStorePaywalledResponse,
+} from "../utils/cacheControl.js";
 
 const router: RouterType = Router();
 
@@ -183,9 +190,30 @@ router.get("/resources", async (req, res) => {
   res.setHeader("X-Limit", String(limit));
   res.setHeader("X-Offset", String(offset));
   if (nextOffset !== null) res.setHeader("X-Next-Offset", String(nextOffset));
+  res.setHeader("Cache-Control", PUBLIC_READ_CACHE_CONTROL);
 
   res.json(
     catalog.map((r) => ({
+      ...r,
+      accessUrl: `${config.BASE_URL}/resources/${r.id}`,
+    })),
+  );
+});
+
+// GET /resources/recent — newest-first feed for the home page (public)
+// Registered before `/resources/:id` so "recent" isn't captured as a resource id.
+router.get("/resources/recent", async (req, res) => {
+  const parsed = recentQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid query params" });
+    return;
+  }
+
+  const limit = parsed.data.limit ?? CATALOG_DEFAULT_LIMIT;
+  const recent = await listRecentResources(limit);
+
+  res.json(
+    recent.map((r) => ({
       ...r,
       accessUrl: `${config.BASE_URL}/resources/${r.id}`,
     })),
@@ -199,6 +227,7 @@ router.get("/resources/:id/meta", async (req, res) => {
     res.status(404).json({ error: "Resource not found" });
     return;
   }
+  res.setHeader("Cache-Control", PUBLIC_READ_CACHE_CONTROL);
   res.json({
     ...meta,
     accessUrl: `${config.BASE_URL}/resources/${meta.id}`,
@@ -240,7 +269,8 @@ router.get("/resources/:id/thumbnail", async (req, res) => {
 });
 
 // GET /resources/:id — access resource (x402 paywalled)
-router.get("/resources/:id", dynamicPaywall, async (req, res) => {
+router.get("/resources/:id", noStorePaywalledResponse, dynamicPaywall, async (req, res) => {
+  res.setHeader("Cache-Control", NO_STORE_CACHE_CONTROL);
   const resource = (req as any).resource;
 
   // Record payment — best-effort payer extraction, never blocks delivery

@@ -213,6 +213,46 @@ async function queryCatalog() {
     .orderBy(desc(resources.createdAt));
 }
 
+async function queryRecentResources(limit: number) {
+  return db
+    .select({
+      id: resources.id,
+      title: resources.title,
+      description: resources.description,
+      price: resources.price,
+      resourceType: resources.resourceType,
+      mimeType: resources.mimeType,
+      thumbnailPath: resources.thumbnailPath,
+      verificationStatus: resources.verificationStatus,
+      publisherName: publishers.name,
+      walletAddress: resources.walletAddress,
+      tags: resources.tags,
+      createdAt: resources.createdAt,
+    })
+    .from(resources)
+    .innerJoin(publishers, eq(resources.publisherId, publishers.id))
+    .where(eq(resources.listed, true))
+    .orderBy(desc(resources.createdAt))
+    .limit(limit);
+}
+
+// Newest-first home page feed: limit is applied in SQL rather than slicing the
+// full catalog, and responses are cached per limit in pageCache so publish and
+// delist invalidations clear them too.
+export async function listRecentResources(
+  limit: number = CATALOG_DEFAULT_LIMIT,
+): Promise<Awaited<ReturnType<typeof queryRecentResources>>> {
+  const cacheKey = `recent:${limit}`;
+  const cached = pageCache.get(cacheKey);
+  if (cached !== undefined) {
+    return cached as Awaited<ReturnType<typeof queryRecentResources>>;
+  }
+
+  const rows = await queryRecentResources(limit);
+  pageCache.set(cacheKey, rows);
+  return rows;
+}
+
 async function getCachedCatalogRows(): Promise<Awaited<ReturnType<typeof queryCatalog>>> {
   const cached = readCache.get(CATALOG_KEY);
   if (cached !== undefined) {
