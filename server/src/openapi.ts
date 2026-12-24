@@ -647,6 +647,39 @@ export const openApiSpec = {
         },
       },
     },
+    "/resources/recent": {
+      get: {
+        tags: ["Resources"],
+        summary: "Get newest listed resources",
+        description:
+          "Returns listed resources sorted by creation time, newest first. " +
+          "Intended for the home page resource feed.",
+        operationId: "listRecentResources",
+        parameters: [
+          {
+            name: "limit",
+            in: "query",
+            required: false,
+            schema: { type: "integer", minimum: 1, maximum: 100, default: 20 },
+            description: "Max number of resources to return (1-100, default 20).",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Array of the newest listed resources.",
+            content: {
+              "application/json": {
+                schema: { type: "array", items: { $ref: "#/components/schemas/Resource" } },
+              },
+            },
+          },
+          "400": {
+            description: "Validation error",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
     "/resources/{id}/meta": {
       get: {
         tags: ["Resources"],
