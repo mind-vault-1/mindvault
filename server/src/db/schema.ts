@@ -78,6 +78,10 @@ export const resources = pgTable(
     // Verification-status filters that aren't anchored to `listed` can't use the
     // composite catalog index, so they get their own (#285).
     verificationStatusIdx: index("idx_resources_verification_status").on(table.verificationStatus),
+    creatorCreatedAtIdx: index("idx_resources_creator_created_at").on(
+      table.walletAddress,
+      table.createdAt,
+    ),
   }),
 );
 
