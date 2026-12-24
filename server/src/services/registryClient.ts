@@ -5,6 +5,7 @@ import {
   LeaseTier,
   listResources,
   networkPassphraseForX402,
+  type Lease,
   type Resource,
 } from "@mindvault/registry-client";
 import { config } from "../config.js";
@@ -22,7 +23,21 @@ export const registryClient = new Client({
 });
 
 export { NETWORK_PASSPHRASE, keypair as registryKeypair };
-export type { Resource };
+export type { Lease, Resource };
+
+export interface TopTag {
+  tag: string;
+  count: number;
+}
+
+/**
+ * Most-used resource tags on-chain (contract `top_tags`), most popular first.
+ * The contract caps the result at 20 entries.
+ */
+export async function getTopTags(limit: number): Promise<TopTag[]> {
+  const tx = await registryClient.top_tags({ limit });
+  return tx.result.map((entry) => ({ tag: entry.tag, count: Number(entry.count) }));
+}
 
 /**
  * Fetch a resource from the on-chain vault registry.
@@ -57,6 +72,29 @@ export async function getResourcePage(start: number, limit: number): Promise<Res
 export async function resourceCount(): Promise<number> {
   const tx = await registryClient.count();
   return Number(tx.result);
+}
+
+/**
+ * Fetch a lease from the on-chain vault registry for a `(resourceId, holder)` pair.
+ * Returns the parsed Lease or null if no lease exists.
+ */
+export async function getLease(resourceId: string, holder: string): Promise<Lease | null> {
+  const tx = await registryClient.get_lease({ resource_id: resourceId, holder });
+  const result = tx.result;
+  if (result.isErr()) {
+    const err = result.unwrapErr();
+    if (err.message === Errors[2].message) return null; // NotFound
+    throw new Error(`Contract error: ${err.message}`);
+  }
+  return result.unwrap();
+}
+
+/**
+ * Check whether a `(resourceId, holder)` lease is currently active on-chain.
+ */
+export async function isLeaseActive(resourceId: string, holder: string): Promise<boolean> {
+  const tx = await registryClient.lease_is_active({ resource_id: resourceId, holder });
+  return Boolean(tx.result);
 }
 
 /**

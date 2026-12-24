@@ -25,7 +25,7 @@ fn setup_with_fee_config<'a>(
 
 #[test]
 fn preview_fee_split_no_config_returns_full_amount_to_creator() {
-    let (env, _creator, _admin, client) = setup_with_admin();
+    let (_env, _creator, _admin, client) = setup_with_admin();
     // No set_fee_config call — creator should keep everything.
     let preview = client.preview_fee_split(&1_000_000i128);
     assert_eq!(
@@ -189,4 +189,93 @@ fn preview_fee_split_is_read_only_and_idempotent() {
     let second = client.preview_fee_split(&amount);
     // Both calls must return identical results and not modify any state.
     assert_eq!(first, second);
+}
+
+// ── Property tests: fee split rounding conservation (#1371) ──────────────────
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn preview_fee_split_conserves_stroops_property(
+        amount in 1i128..=MAX_PRICE,
+        platform_bps in 0u32..=MAX_FEE_BPS,
+        royalty_frac in 0u32..=MAX_FEE_BPS,
+    ) {
+        let remaining_bps = MAX_FEE_BPS - platform_bps;
+        let royalty_bps = if remaining_bps == 0 {
+            0
+        } else {
+            royalty_frac % (remaining_bps + 1)
+        };
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(VaultRegistry, ());
+        let client = VaultRegistryClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.nominate_new_admin(&admin);
+        client.set_fee_config(&FeeConfig {
+            platform_fee_bps: platform_bps,
+            royalty_bps,
+            fee_recipient: Some(Address::generate(&env)),
+        });
+
+        let preview = client.preview_fee_split(&amount);
+        prop_assert_eq!(preview.amount, amount);
+        prop_assert_eq!(preview.platform_fee_bps, platform_bps);
+        prop_assert_eq!(preview.royalty_bps, royalty_bps);
+        prop_assert!(preview.platform_fee >= 0);
+        prop_assert!(preview.royalty_amount >= 0);
+        prop_assert!(preview.creator_amount > 0);
+        prop_assert_eq!(
+            preview.platform_fee + preview.royalty_amount + preview.creator_amount,
+            amount,
+            "fee split must never create or lose stroops"
+        );
+    }
+
+    #[test]
+    fn preview_fee_split_max_price_conserves_stroops_property(
+        platform_bps in 0u32..=MAX_FEE_BPS,
+        royalty_frac in 0u32..=MAX_FEE_BPS,
+    ) {
+        let remaining_bps = MAX_FEE_BPS - platform_bps;
+        let royalty_bps = if remaining_bps == 0 {
+            0
+        } else {
+            royalty_frac % (remaining_bps + 1)
+        };
+
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(VaultRegistry, ());
+        let client = VaultRegistryClient::new(&env, &contract_id);
+        let admin = Address::generate(&env);
+        client.nominate_new_admin(&admin);
+        client.set_fee_config(&FeeConfig {
+            platform_fee_bps: platform_bps,
+            royalty_bps,
+            fee_recipient: Some(Address::generate(&env)),
+        });
+
+        let preview = client.preview_fee_split(&MAX_PRICE);
+        prop_assert_eq!(preview.amount, MAX_PRICE);
+        prop_assert!(preview.platform_fee >= 0);
+        prop_assert!(preview.royalty_amount >= 0);
+        prop_assert!(preview.creator_amount > 0);
+        prop_assert_eq!(
+            preview.platform_fee + preview.royalty_amount + preview.creator_amount,
+            MAX_PRICE,
+            "fee split at MAX_PRICE must never create or lose stroops"
+        );
+    }
+}
+
+#[test]
+fn preview_fee_split_rejects_i128_max() {
+    let (_env, _creator, client) = setup_with_fee_config(2_500, 2_500);
+    assert_eq!(
+        client.try_preview_fee_split(&i128::MAX),
+        Err(Ok(Error::InvalidPrice))
+    );
 }

@@ -1,4 +1,4 @@
-# MCP issues 857-861
+# MCP safety and reliability
 
 ## Sponsored mutation ceilings
 

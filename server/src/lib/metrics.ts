@@ -48,3 +48,43 @@ export const cacheMisses = new Counter({
   labelNames: ["cache"] as const,
   registers: [metricsRegistry],
 });
+
+// 402 paywall hits by resource.
+//
+// Cardinality is bounded: once the number of distinct resource_id label values
+// reaches PAYWALL_COUNTER_MAX_LABELS, any new resource ID is recorded under
+// the synthetic label value "__other__" instead. This keeps scrape payload size
+// and Prometheus memory use predictable regardless of catalog growth.
+export const PAYWALL_COUNTER_MAX_LABELS = 100;
+
+export const paywall402Counter = new Counter({
+  name: "x402_paywall_hits_total",
+  help: "Total HTTP 402 responses issued by the dynamic paywall, labelled by resource",
+  labelNames: ["resource_id"] as const,
+  registers: [metricsRegistry],
+});
+
+// Set of resource IDs already promoted to their own label slot.
+const knownPaywallResourceIds = new Set<string>();
+
+/**
+ * Increment the 402 counter for a resource, keeping label cardinality bounded.
+ * Once PAYWALL_COUNTER_MAX_LABELS distinct resource IDs have been seen, further
+ * new IDs are bucketed under the "__other__" label.
+ */
+export function incPaywall402(resourceId: string): void {
+  if (
+    !knownPaywallResourceIds.has(resourceId) &&
+    knownPaywallResourceIds.size >= PAYWALL_COUNTER_MAX_LABELS
+  ) {
+    paywall402Counter.inc({ resource_id: "__other__" });
+    return;
+  }
+  knownPaywallResourceIds.add(resourceId);
+  paywall402Counter.inc({ resource_id: resourceId });
+}
+
+/** Test helper — reset cardinality tracking between cases. */
+export function __resetPaywallCounterState(): void {
+  knownPaywallResourceIds.clear();
+}

@@ -9,6 +9,49 @@ function truncateWallet(address: string): string {
   return `${address.slice(0, 6)}...${address.slice(-4)}`;
 }
 
+/** Pulsing table-shaped placeholder shown while the leaderboard loads. */
+function LeaderboardSkeleton() {
+  const widths = ["w-4", "w-24", "w-20", "w-10", "w-8", "w-16"];
+
+  return (
+    <div
+      role="status"
+      aria-label="Loading leaderboard…"
+      aria-busy="true"
+      className="overflow-x-auto"
+    >
+      <table className="w-full text-left text-sm" aria-hidden="true">
+        <thead>
+          <tr className="border-b border-gray-200 text-xs font-semibold uppercase tracking-wider text-gray-500 dark:border-gray-700 dark:text-gray-400">
+            <th className="px-4 py-3">#</th>
+            <th className="px-4 py-3">Creator</th>
+            <th className="px-4 py-3">Wallet</th>
+            <th className="px-4 py-3 text-right">Resources</th>
+            <th className="px-4 py-3 text-right">Sales</th>
+            <th className="px-4 py-3 text-right">Earned (USDC)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: 5 }).map((_, row) => (
+            <tr key={row} className="border-b border-gray-100 dark:border-gray-800">
+              {widths.map((width, col) => (
+                <td key={col} className="px-4 py-3">
+                  <div
+                    className={`h-4 ${width} animate-pulse rounded bg-gray-200 dark:bg-gray-700 ${
+                      col >= 3 ? "ml-auto" : ""
+                    }`}
+                  />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <span className="sr-only">Loading leaderboard…</span>
+    </div>
+  );
+}
+
 export function Leaderboard() {
   const {
     status,
@@ -18,12 +61,7 @@ export function Leaderboard() {
   } = useAsync<LeaderboardEntry[]>((signal) => fetchLeaderboard(signal), []);
 
   if (status === "idle" || status === "loading") {
-    return (
-      <div className="flex justify-center py-20" aria-live="polite" aria-busy="true">
-        <div className="h-8 w-8 animate-spin rounded-full border-4 border-indigo-400 border-t-transparent" />
-        <span className="sr-only">Loading leaderboard...</span>
-      </div>
-    );
+    return <LeaderboardSkeleton />;
   }
 
   if (status === "error") {

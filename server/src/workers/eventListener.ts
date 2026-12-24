@@ -47,7 +47,9 @@ export function detectEventPaginationGaps(
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const LEDGER_TRACKER_PATH = join(__dirname, "..", "..", "last-processed-ledger.json");
+// Path of the ledger tracker file `pollEvents` persists its cursor to.
+// Exported so tests can seed an isolated, in-memory tracker state.
+export const LEDGER_TRACKER_PATH = join(__dirname, "..", "..", "last-processed-ledger.json");
 
 const CONTRACT_ID = config.REGISTRY_CONTRACT_ID;
 

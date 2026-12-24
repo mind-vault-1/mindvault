@@ -19,6 +19,7 @@ export const openApiSpec = {
     { name: "Resources", description: "Resource publishing, browsing, and access" },
     { name: "Registry", description: "On-chain Soroban vault-registry" },
     { name: "Verify", description: "AI content originality verification (x402 paywalled)" },
+    { name: "Tags", description: "Popular resource tags" },
   ],
   components: {
     securitySchemes: {
@@ -251,6 +252,42 @@ export const openApiSpec = {
           networkPassphrase: { type: "string" },
         },
       },
+      Lease: {
+        type: "object",
+        properties: {
+          resourceId: { type: "string" },
+          holder: {
+            type: "string",
+            description: "Stellar account (G...) or contract (C...) address",
+          },
+          tier: { type: "string", enum: ["hour", "day", "week"] },
+          state: { type: "string", enum: ["Pending", "Active", "Revoked"] },
+          startLedger: { type: "integer" },
+          expiryLedger: { type: "integer" },
+          amountStroops: { type: "string", example: "5000000" },
+          amountUsdc: { type: "string", example: "0.5000000" },
+          txHash: { type: "string" },
+          recordedAt: { type: "integer" },
+          active: {
+            type: "boolean",
+            description:
+              "True while the lease is Active and the current ledger is below expiryLedger",
+          },
+        },
+        required: [
+          "resourceId",
+          "holder",
+          "tier",
+          "state",
+          "startLedger",
+          "expiryLedger",
+          "amountStroops",
+          "amountUsdc",
+          "txHash",
+          "recordedAt",
+          "active",
+        ],
+      },
     },
   },
   paths: {
@@ -434,6 +471,28 @@ export const openApiSpec = {
         },
       },
     },
+    "/publishers/me/analytics.csv": {
+      get: {
+        tags: ["Publishers"],
+        summary: "Download earnings and stats for own resources as CSV",
+        operationId: "getMyAnalyticsCsv",
+        security: [{ ApiKeyAuth: [] }],
+        responses: {
+          "200": {
+            description: "CSV export of per-resource analytics",
+            content: {
+              "text/csv": {
+                schema: { type: "string", format: "binary" },
+              },
+            },
+          },
+          "401": {
+            description: "Unauthorized",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
     "/publishers/leaderboard": {
       get: {
         tags: ["Publishers"],
@@ -463,6 +522,55 @@ export const openApiSpec = {
                 },
               },
             },
+            headers: {
+              "Cache-Control": {
+                schema: {
+                  type: "string",
+                  example: "public, max-age=30, stale-while-revalidate=60",
+                },
+                description: "Short public cache hint with stale-while-revalidate.",
+              },
+            },
+          },
+        },
+      },
+    },
+
+    "/tags/top": {
+      get: {
+        tags: ["Tags"],
+        summary: "Most used tags across listed resources",
+        operationId: "getTopTags",
+        parameters: [
+          {
+            name: "limit",
+            in: "query",
+            required: false,
+            schema: { type: "integer", minimum: 1, maximum: 50, default: 10 },
+            description: "Maximum number of tags to return (capped at 50)",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Top tags sorted by count descending",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      tag: { type: "string" },
+                      count: { type: "integer" },
+                    },
+                  },
+                },
+              },
+            },
+          },
+          "400": {
+            description: "Invalid limit",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
           },
         },
       },
@@ -535,6 +643,13 @@ export const openApiSpec = {
                 schema: { type: "integer" },
                 description: "Offset to use for the next page. Omitted on the last page.",
               },
+              "Cache-Control": {
+                schema: {
+                  type: "string",
+                  example: "public, max-age=10, stale-while-revalidate=30",
+                },
+                description: "Short public cache hint with stale-while-revalidate.",
+              },
             },
           },
         },
@@ -606,29 +721,34 @@ export const openApiSpec = {
         },
       },
     },
-    "/resources/{id}/lease-prices": {
+    "/resources/recent": {
       get: {
         tags: ["Resources"],
-        summary: "Get hour, day and week lease prices for a resource",
-        operationId: "getResourceLeasePrices",
+        summary: "Get newest listed resources",
         description:
-          "Quotes the on-chain `lease_price` for each lease tier and returns the prices as USDC decimal strings. Results are cached briefly.",
-        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+          "Returns listed resources sorted by creation time, newest first. " +
+          "Intended for the home page resource feed.",
+        operationId: "listRecentResources",
+        parameters: [
+          {
+            name: "limit",
+            in: "query",
+            required: false,
+            schema: { type: "integer", minimum: 1, maximum: 100, default: 20 },
+            description: "Max number of resources to return (1-100, default 20).",
+          },
+        ],
         responses: {
           "200": {
-            description: "Lease prices for the resource",
+            description: "Array of the newest listed resources.",
             content: {
               "application/json": {
-                schema: { $ref: "#/components/schemas/LeasePricesResponse" },
+                schema: { type: "array", items: { $ref: "#/components/schemas/Resource" } },
               },
             },
           },
-          "404": {
-            description: "Resource not found",
-            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
-          },
-          "502": {
-            description: "Failed to fetch lease prices from the registry",
+          "400": {
+            description: "Validation error",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
           },
         },
@@ -644,6 +764,15 @@ export const openApiSpec = {
           "200": {
             description: "Resource metadata",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Resource" } } },
+            headers: {
+              "Cache-Control": {
+                schema: {
+                  type: "string",
+                  example: "public, max-age=10, stale-while-revalidate=30",
+                },
+                description: "Short public cache hint with stale-while-revalidate.",
+              },
+            },
           },
           "404": {
             description: "Not found",
@@ -672,18 +801,79 @@ export const openApiSpec = {
         },
       },
     },
+    "/resources/{id}/leases/{holder}": {
+      get: {
+        tags: ["Resources"],
+        summary: "Get on-chain lease status for a resource and holder",
+        operationId: "getResourceLease",
+        description:
+          "Proxies on-chain get_lease and lease_is_active for the given resource ID and Stellar address.",
+        parameters: [
+          {
+            name: "id",
+            in: "path",
+            required: true,
+            schema: { type: "string", minLength: 1, maxLength: 128 },
+            description: "Resource ID",
+          },
+          {
+            name: "holder",
+            in: "path",
+            required: true,
+            schema: { type: "string" },
+            description: "Stellar account (G...) or contract (C...) address",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Lease found",
+            content: {
+              "application/json": { schema: { $ref: "#/components/schemas/Lease" } },
+            },
+          },
+          "400": {
+            description: "Invalid resource ID or Stellar address",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+          "404": {
+            description: "No lease found for this resource and holder",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+          "503": {
+            description: "On-chain lease lookup failed",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
+          },
+        },
+      },
+    },
     "/resources/{id}": {
       get: {
         tags: ["Resources"],
         summary: "Access a resource (x402 paywalled)",
         operationId: "accessResource",
         description:
-          "Returns the resource content or a redirect URL after x402 payment. Responds with HTTP 402 if payment is missing.",
+          "Returns the resource content or a redirect URL after x402 payment. Responds with HTTP 402 if payment is missing. Never cached (Cache-Control: private, no-store).",
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
         security: [{ X402Payment: [] }],
         responses: {
-          "200": { description: "Resource content or link URL delivered" },
-          "402": { description: "Payment required (x402)" },
+          "200": {
+            description: "Resource content or link URL delivered",
+            headers: {
+              "Cache-Control": {
+                schema: { type: "string", example: "private, no-store" },
+                description: "Paywalled content is never cached.",
+              },
+            },
+          },
+          "402": {
+            description: "Payment required (x402)",
+            headers: {
+              "Cache-Control": {
+                schema: { type: "string", example: "private, no-store" },
+                description: "Paywall challenges are never cached.",
+              },
+            },
+          },
           "404": {
             description: "Not found or not listed",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
