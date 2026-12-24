@@ -1,4 +1,5 @@
 import React from "react";
+import { useTranslation } from "react-i18next";
 import type { WalletState } from "../hooks/useWalletConnection.js";
 
 interface Props {
@@ -19,12 +20,13 @@ export function shortAddress(addr: string): string {
  * - "connected" → address chip + disconnect button
  */
 export function WalletButton({ wallet }: Props) {
+  const { t } = useTranslation();
   const { status, address, error, connect, disconnect } = wallet;
 
   if (status === "restoring") {
     return (
       <div
-        aria-label="Restoring wallet connection…"
+        aria-label={t("wallet.restoring")}
         className="h-8 w-32 animate-pulse rounded-lg bg-gray-200 dark:bg-gray-700"
       />
     );
@@ -48,11 +50,11 @@ export function WalletButton({ wallet }: Props) {
         {/* Disconnect */}
         <button
           onClick={disconnect}
-          aria-label="Disconnect wallet"
-          title="Disconnect wallet"
+          aria-label={t("wallet.disconnect")}
+          title={t("wallet.disconnect")}
           className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-600 hover:bg-gray-50 hover:text-gray-900 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-100"
         >
-          Disconnect
+          {t("wallet.disconnect_label")}
         </button>
       </div>
     );
@@ -65,7 +67,7 @@ export function WalletButton({ wallet }: Props) {
         onClick={connect}
         className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-400 dark:bg-indigo-500 dark:hover:bg-indigo-600"
       >
-        Connect wallet
+        {t("wallet.connect")}
       </button>
       {error && (
         <p role="alert" className="max-w-xs text-right text-xs text-red-500 dark:text-red-400">
