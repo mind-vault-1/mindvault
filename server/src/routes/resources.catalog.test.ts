@@ -100,6 +100,7 @@ describe("GET /resources catalog API — verificationStatus query param (#204)",
       .query({ verificationStatus: "verified" });
 
     expect(res.status).toBe(200);
+    expect(res.headers["cache-control"]).toBe("public, max-age=10, stale-while-revalidate=30");
     expect(mockListCatalog).toHaveBeenCalledWith(
       expect.objectContaining({ verificationStatus: "verified", limit: 20, offset: 0 }),
     );
@@ -143,6 +144,7 @@ describe("GET /resources catalog API — verificationStatus query param (#204)",
       .query({ verificationStatus: "skipped" });
 
     expect(res.status).toBe(400);
+    expect(res.headers["cache-control"]).toBeUndefined();
     expect(res.body.error).toBeDefined();
     expect(mockListCatalog).not.toHaveBeenCalled();
   });

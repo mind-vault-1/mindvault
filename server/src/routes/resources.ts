@@ -44,6 +44,11 @@ import {
   submitSignedTx,
 } from "../services/registryClient.js";
 import { parsePayerFromXPayment } from "../lib/parseXPayment.js";
+import {
+  NO_STORE_CACHE_CONTROL,
+  PUBLIC_READ_CACHE_CONTROL,
+  noStorePaywalledResponse,
+} from "../utils/cacheControl.js";
 
 const router: RouterType = Router();
 
@@ -183,6 +188,7 @@ router.get("/resources", async (req, res) => {
   res.setHeader("X-Limit", String(limit));
   res.setHeader("X-Offset", String(offset));
   if (nextOffset !== null) res.setHeader("X-Next-Offset", String(nextOffset));
+  res.setHeader("Cache-Control", PUBLIC_READ_CACHE_CONTROL);
 
   res.json(
     catalog.map((r) => ({
@@ -199,6 +205,7 @@ router.get("/resources/:id/meta", async (req, res) => {
     res.status(404).json({ error: "Resource not found" });
     return;
   }
+  res.setHeader("Cache-Control", PUBLIC_READ_CACHE_CONTROL);
   res.json({
     ...meta,
     accessUrl: `${config.BASE_URL}/resources/${meta.id}`,
@@ -240,7 +247,8 @@ router.get("/resources/:id/thumbnail", async (req, res) => {
 });
 
 // GET /resources/:id — access resource (x402 paywalled)
-router.get("/resources/:id", dynamicPaywall, async (req, res) => {
+router.get("/resources/:id", noStorePaywalledResponse, dynamicPaywall, async (req, res) => {
+  res.setHeader("Cache-Control", NO_STORE_CACHE_CONTROL);
   const resource = (req as any).resource;
 
   // Record payment — best-effort payer extraction, never blocks delivery

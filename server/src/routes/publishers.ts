@@ -7,6 +7,7 @@ import { eq, inArray } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { publishers, resources, payments } from "../db/schema.js";
 import { config } from "../config.js";
+import { PUBLIC_LEADERBOARD_CACHE_CONTROL } from "../utils/cacheControl.js";
 
 const router: RouterType = Router();
 
@@ -207,6 +208,7 @@ router.get("/publishers/leaderboard", async (_req, res) => {
   // Sort by earnings descending
   leaderboard.sort((a, b) => parseFloat(b.totalEarned) - parseFloat(a.totalEarned));
 
+  res.setHeader("Cache-Control", PUBLIC_LEADERBOARD_CACHE_CONTROL);
   res.json(leaderboard);
 });
 

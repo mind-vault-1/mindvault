@@ -448,6 +448,15 @@ export const openApiSpec = {
                 },
               },
             },
+            headers: {
+              "Cache-Control": {
+                schema: {
+                  type: "string",
+                  example: "public, max-age=30, stale-while-revalidate=60",
+                },
+                description: "Short public cache hint with stale-while-revalidate.",
+              },
+            },
           },
         },
       },
@@ -560,6 +569,13 @@ export const openApiSpec = {
                 schema: { type: "integer" },
                 description: "Offset to use for the next page. Omitted on the last page.",
               },
+              "Cache-Control": {
+                schema: {
+                  type: "string",
+                  example: "public, max-age=10, stale-while-revalidate=30",
+                },
+                description: "Short public cache hint with stale-while-revalidate.",
+              },
             },
           },
         },
@@ -641,6 +657,15 @@ export const openApiSpec = {
           "200": {
             description: "Resource metadata",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Resource" } } },
+            headers: {
+              "Cache-Control": {
+                schema: {
+                  type: "string",
+                  example: "public, max-age=10, stale-while-revalidate=30",
+                },
+                description: "Short public cache hint with stale-while-revalidate.",
+              },
+            },
           },
           "404": {
             description: "Not found",
@@ -675,12 +700,28 @@ export const openApiSpec = {
         summary: "Access a resource (x402 paywalled)",
         operationId: "accessResource",
         description:
-          "Returns the resource content or a redirect URL after x402 payment. Responds with HTTP 402 if payment is missing.",
+          "Returns the resource content or a redirect URL after x402 payment. Responds with HTTP 402 if payment is missing. Never cached (Cache-Control: private, no-store).",
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
         security: [{ X402Payment: [] }],
         responses: {
-          "200": { description: "Resource content or link URL delivered" },
-          "402": { description: "Payment required (x402)" },
+          "200": {
+            description: "Resource content or link URL delivered",
+            headers: {
+              "Cache-Control": {
+                schema: { type: "string", example: "private, no-store" },
+                description: "Paywalled content is never cached.",
+              },
+            },
+          },
+          "402": {
+            description: "Payment required (x402)",
+            headers: {
+              "Cache-Control": {
+                schema: { type: "string", example: "private, no-store" },
+                description: "Paywall challenges are never cached.",
+              },
+            },
+          },
           "404": {
             description: "Not found or not listed",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },

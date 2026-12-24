@@ -37,13 +37,31 @@ vi.mock("../db/client.js", () => ({
     select: (_cols: unknown) => ({
       from: (table: unknown) => {
         if (table === PUBLISHERS_MARKER) {
-          return { where: () => Promise.resolve(publishersLookupRows) };
+          return {
+            where: () => Promise.resolve(publishersLookupRows),
+            then: (
+              onFulfilled?: (rows: typeof publishersLookupRows) => unknown,
+              onRejected?: (reason: unknown) => unknown,
+            ) => Promise.resolve(publishersLookupRows).then(onFulfilled, onRejected),
+          };
         }
         if (table === RESOURCES_MARKER) {
-          return { where: () => Promise.resolve(resourcesRows) };
+          return {
+            where: () => Promise.resolve(resourcesRows),
+            then: (
+              onFulfilled?: (rows: typeof resourcesRows) => unknown,
+              onRejected?: (reason: unknown) => unknown,
+            ) => Promise.resolve(resourcesRows).then(onFulfilled, onRejected),
+          };
         }
         if (table === PAYMENTS_MARKER) {
-          return { where: () => Promise.resolve(paymentsRows) };
+          return {
+            where: () => Promise.resolve(paymentsRows),
+            then: (
+              onFulfilled?: (rows: typeof paymentsRows) => unknown,
+              onRejected?: (reason: unknown) => unknown,
+            ) => Promise.resolve(paymentsRows).then(onFulfilled, onRejected),
+          };
         }
         throw new Error("unexpected table in select().from()");
       },
