@@ -115,6 +115,16 @@ export async function dynamicPaywall(req: Request, res: Response, next: NextFunc
   // Check cache with final price as part of cache key
   const cacheKey = `${resourceId}:${finalPrice}`;
   const cached = middlewareCache.get(cacheKey);
+
+  // Record 402 responses for Prometheus. We hook finish rather than wrapping
+  // the middleware return value because paymentMiddleware writes the 402 itself
+  // and does not call next().
+  res.on("finish", () => {
+    if (res.statusCode === 402) {
+      incPaywall402(resourceId);
+    }
+  });
+
   if (cached && cached.expiresAt > Date.now()) {
     return cached.mw(req, res, next);
   }

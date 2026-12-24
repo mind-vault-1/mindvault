@@ -5,6 +5,7 @@ const mockPaymentMiddleware = vi.fn(
 );
 const mockGetOnChainPrice = vi.fn();
 const mockNormalizeUsdcPrice = vi.fn((value: string) => value);
+const mockIncPaywall402 = vi.fn();
 
 class MockOnChainLookupError extends Error {
   readonly cause?: unknown;
@@ -36,6 +37,9 @@ vi.mock("../lib/stellarRegistry.js", () => ({
   getOnChainPrice: mockGetOnChainPrice,
   normalizeUsdcPrice: mockNormalizeUsdcPrice,
   OnChainLookupError: MockOnChainLookupError,
+}));
+vi.mock("../lib/metrics.js", () => ({
+  incPaywall402: mockIncPaywall402,
 }));
 vi.mock("../db/client.js", () => ({
   db: {
@@ -73,6 +77,14 @@ function createResponse() {
     }),
     status: vi.fn().mockReturnThis(),
     json: vi.fn().mockReturnThis(),
+    on: vi.fn().mockImplementation((event: string, cb: () => void) => {
+      if (!listeners[event]) listeners[event] = [];
+      listeners[event].push(cb);
+    }),
+    // Test-only: fire all listeners for an event
+    _emit: (event: string) => {
+      (listeners[event] ?? []).forEach((cb) => cb());
+    },
   };
   return res;
 }
@@ -236,6 +248,57 @@ describe("dynamicPaywall middleware", () => {
 
     expect(res.headers["cache-control"]).toBe("private, no-store");
     expect(mockPaymentMiddleware).toHaveBeenCalled();
+    expect(next).toHaveBeenCalled();
+  });
+
+  it("increments the 402 counter when the payment middleware returns 402", async () => {
+    const resource = listedResource({ id: "r5", price: "1.00", onchainStatus: "none" });
+    const dbMock = makeDbSelect(resource);
+    const { db } = await import("../db/client.js");
+    const { dynamicPaywall } = await import("./dynamicPaywall.js");
+    (db as any).select = dbMock.select;
+
+    mockGetOnChainPrice.mockResolvedValue({ price: "1.0000000", creator: "GABC" });
+    mockNormalizeUsdcPrice.mockReturnValue("1.0000000");
+    // Simulate payment middleware that writes a 402 and does not call next
+    mockPaymentMiddleware.mockReturnValue((req: any, res: any, _next: any) => {
+      res.status(402).json({ error: "payment required" });
+      res._emit("finish");
+    });
+
+    const req = createRequest("r5");
+    const res = createResponse();
+    const next = createNext();
+
+    await dynamicPaywall(req, res, next);
+
+    expect(mockIncPaywall402).toHaveBeenCalledWith("r5");
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("does not increment the 402 counter for a 200 response", async () => {
+    const resource = listedResource({ id: "r6", price: "1.00", onchainStatus: "none" });
+    const dbMock = makeDbSelect(resource);
+    const { db } = await import("../db/client.js");
+    const { dynamicPaywall } = await import("./dynamicPaywall.js");
+    (db as any).select = dbMock.select;
+
+    mockGetOnChainPrice.mockResolvedValue({ price: "1.0000000", creator: "GABC" });
+    mockNormalizeUsdcPrice.mockReturnValue("1.0000000");
+    // Simulate a successful payment: middleware calls next(), response is 200
+    mockPaymentMiddleware.mockReturnValue((_req: any, res: any, next: any) => {
+      res.statusCode = 200;
+      res._emit("finish");
+      next();
+    });
+
+    const req = createRequest("r6");
+    const res = createResponse();
+    const next = createNext();
+
+    await dynamicPaywall(req, res, next);
+
+    expect(mockIncPaywall402).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalled();
   });
 });
