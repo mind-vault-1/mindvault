@@ -2437,6 +2437,9 @@ exports[`tool schema snapshots > mindvault_contract_event_history > output schem
             "category": {
               "type": "string",
             },
+            "code": {
+              "type": "string",
+            },
             "detail": {
               "type": [
                 "string",

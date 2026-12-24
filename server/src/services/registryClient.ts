@@ -24,6 +24,20 @@ export const registryClient = new Client({
 export { NETWORK_PASSPHRASE, keypair as registryKeypair };
 export type { Lease, Resource };
 
+export interface TopTag {
+  tag: string;
+  count: number;
+}
+
+/**
+ * Most-used resource tags on-chain (contract `top_tags`), most popular first.
+ * The contract caps the result at 20 entries.
+ */
+export async function getTopTags(limit: number): Promise<TopTag[]> {
+  const tx = await registryClient.top_tags({ limit });
+  return tx.result.map((entry) => ({ tag: entry.tag, count: Number(entry.count) }));
+}
+
 /**
  * Fetch a resource from the on-chain vault registry.
  * Returns the parsed Resource (creator, price, metadata) or null if not found.

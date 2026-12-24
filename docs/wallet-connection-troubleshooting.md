@@ -44,7 +44,7 @@ Before diving into a specific error, confirm:
 3. Switch to **"Testnet"**.
 4. Retry the signing action in MindVault.
 
-To verify the correct network after switching, connect your wallet and check the address appears in MindVault's header. If you still see network errors, confirm the server's `NETWORK` env matches (see [server env docs](server-env.md)).
+To verify the correct network after switching, connect your wallet and check the address appears in MindVault's header. If you still see network errors, confirm the server's `NETWORK` env matches (see [environment variables](environment-variables.md)).
 
 See also: [x402 payment troubleshooting — Wrong network](x402-payment-troubleshooting.md#wrong-network-testnet-vs-mainnet).
 

@@ -1,8 +1,50 @@
 # MindVault Architecture
 
-Two distinct concerns sit at the heart of MindVault: **who gets paid and how**, and **who owns what and at what price**. x402 + USDC handles the first. The vault-registry Soroban contract handles the second. Neither depends on the other at runtime, but together they make the system both programmable and trustless.
+Two distinct concerns sit at the heart of MindVault: **who gets paid and how**, and **who owns what and at what price**. x402 + USDC handles the first. The vault-registry Soroban contract handles the second. The purchase route checks the registry price before it issues a payment challenge.
 
 ---
+
+## Web publishing and purchase lifecycle
+
+```mermaid
+sequenceDiagram
+    participant Creator as Creator in web app
+    participant API as MindVault server
+    participant Registry as Vault registry on Soroban
+    participant Buyer as Buyer in web app
+    participant Facilitator as x402 facilitator
+    participant Stellar as Stellar USDC contract
+
+    Creator->>API: POST /resources with publisher API key
+    API-->>Creator: Resource ID, pending verification
+    Creator->>API: POST /verify-content with resource ID and x402 payment
+    API->>API: Check originality and list the resource if verified
+    Note over Creator,Registry: Register the verified resource on-chain
+    Creator->>API: Request unsigned registration transaction
+    API-->>Creator: Unsigned XDR in intended creator-signed flow
+    Creator->>Creator: Sign with creator wallet
+    Creator->>API: POST /resources/:id/register with signed XDR
+    API->>Registry: Submit registration via Soroban RPC
+    Registry-->>API: Registration confirmed
+    API-->>Creator: Registered status and transaction hash
+    Buyer->>API: GET /resources/:id
+    API-->>Buyer: HTTP 402 with payment requirements
+    Buyer->>Buyer: Sign payment with buyer wallet
+    Buyer->>API: Retry with signed payment
+    API->>Facilitator: Verify and settle payment
+    Facilitator->>Stellar: Submit USDC transfer to creator
+    Stellar-->>Facilitator: Confirm settlement
+    Facilitator-->>API: Settlement result
+    API-->>Buyer: Protected content and receipt
+```
+
+Verification controls catalog listing. Registry registration records ownership
+and metadata on-chain. The purchase route checks that the catalog price matches
+the registry price before returning a payment challenge. The
+[creator-signed registration design](creator-signed-registration-flow.md)
+describes the intended prepare step. The current GET handler delists the
+resource and returns its listing state, so the diagram's XDR response describes
+the intended contract between web and server.
 
 ## System Diagram
 

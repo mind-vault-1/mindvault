@@ -64,10 +64,11 @@ register flow uses) and is **best-effort**:
 
 ## Implementation
 
-| Layer    | Method                                                 | Status             |
-| -------- | ------------------------------------------------------ | ------------------ |
-| Contract | `set_listed(id, listed)`                               | Implemented        |
-| Contract | `delist(id)` (convenience)                             | Implemented        |
-| Server   | `DELETE /resources/:id` → `listed = false`             | Implemented        |
-| Server   | `delistResource` → on-chain `delist(id)` (best-effort) | Implemented (#218) |
-| Server   | Event listener syncs on-chain → DB                     | Issue #90          |
+| Layer    | Method                                                 | Status              |
+| -------- | ------------------------------------------------------ | ------------------- |
+| Contract | `set_listed(id, listed)`                               | Implemented         |
+| Contract | `delist(id)` (convenience)                             | Implemented         |
+| Contract | `delist_many(creator, ids)` (batch)                    | Implemented (#1369) |
+| Server   | `DELETE /resources/:id` → `listed = false`             | Implemented         |
+| Server   | `delistResource` → on-chain `delist(id)` (best-effort) | Implemented (#218)  |
+| Server   | Event listener syncs on-chain → DB                     | Issue #90           |

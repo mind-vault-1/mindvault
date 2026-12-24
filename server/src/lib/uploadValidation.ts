@@ -87,6 +87,109 @@ export function detectContentType(buffer: Buffer): string | null {
   return null;
 }
 
+/**
+ * Read pixel dimensions from the raw bytes of a supported image format.
+ * Returns null for formats whose dimensions cannot be parsed from magic bytes
+ * (e.g. plain text, PDF, ZIP).
+ *
+ * Supported: PNG, JPEG (SOF0/SOF1/SOF2), GIF, WebP (VP8 / VP8L / VP8X).
+ */
+export function readImageDimensions(buffer: Buffer): { width: number; height: number } | null {
+  if (!buffer || buffer.length < 8) return null;
+
+  // PNG: width at bytes 16–19, height at 20–23
+  if (startsWith(buffer, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) {
+    if (buffer.length < 24) return null;
+    const width = buffer.readUInt32BE(16);
+    const height = buffer.readUInt32BE(20);
+    return { width, height };
+  }
+
+  // GIF: "GIF8" magic, width at bytes 6–7, height at 8–9 (little-endian)
+  if (startsWith(buffer, [0x47, 0x49, 0x46, 0x38]) && buffer.length >= 10) {
+    const width = buffer.readUInt16LE(6);
+    const height = buffer.readUInt16LE(8);
+    return { width, height };
+  }
+
+  // WebP: "RIFF....WEBP" — chunk type at offset 12
+  if (
+    startsWith(buffer, [0x52, 0x49, 0x46, 0x46]) &&
+    buffer.length >= 16 &&
+    startsWith(buffer, [0x57, 0x45, 0x42, 0x50], 8)
+  ) {
+    if (buffer.length < 30) return null;
+    const chunkType = buffer.toString("ascii", 12, 16);
+    if (chunkType === "VP8 " && buffer.length >= 30) {
+      // Lossy VP8: width/height encoded in bytes 26–29 (10-bit values)
+      const w = ((buffer[27]! & 0x3f) << 8) | buffer[26]!;
+      const h = ((buffer[29]! & 0x3f) << 8) | buffer[28]!;
+      return { width: w, height: h };
+    }
+    if (chunkType === "VP8L" && buffer.length >= 25) {
+      // Lossless VP8L: 4 bytes starting at byte 21, 14-bit each
+      const bits = buffer[21]! | (buffer[22]! << 8) | (buffer[23]! << 16) | (buffer[24]! << 24);
+      const width = (bits & 0x3fff) + 1;
+      const height = ((bits >> 14) & 0x3fff) + 1;
+      return { width, height };
+    }
+    if (chunkType === "VP8X" && buffer.length >= 30) {
+      // Extended VP8X: canvas width at bytes 24–26 (24-bit LE), height at 27–29
+      const width = (buffer[24]! | (buffer[25]! << 8) | (buffer[26]! << 16)) + 1;
+      const height = (buffer[27]! | (buffer[28]! << 8) | (buffer[29]! << 16)) + 1;
+      return { width, height };
+    }
+    return null;
+  }
+
+  // JPEG: scan for SOF markers (0xFF 0xC0, 0xC1, 0xC2)
+  if (buffer.length >= 3 && startsWith(buffer, [0xff, 0xd8, 0xff])) {
+    let offset = 2;
+    while (offset + 8 < buffer.length) {
+      if (buffer[offset] !== 0xff) break;
+      const marker = buffer[offset + 1]!;
+      if (offset + 3 >= buffer.length) break;
+      const segLen = buffer.readUInt16BE(offset + 2);
+      // SOF0, SOF1, SOF2 markers carry image dimensions
+      if ((marker === 0xc0 || marker === 0xc1 || marker === 0xc2) && offset + 9 <= buffer.length) {
+        const height = buffer.readUInt16BE(offset + 5);
+        const width = buffer.readUInt16BE(offset + 7);
+        return { width, height };
+      }
+      offset += 2 + segLen;
+    }
+    return null;
+  }
+
+  return null;
+}
+
+export type ThumbnailDimensionResult = { ok: true } | { ok: false; status: 422; error: string };
+
+/**
+ * Reject images whose pixel dimensions exceed the configured maximums.
+ * Non-image buffers (or images whose dimensions cannot be parsed) pass through
+ * so that callers do not need to guard on content type first.
+ */
+export function validateThumbnailDimensions(
+  buffer: Buffer,
+  maxWidth: number,
+  maxHeight: number,
+): ThumbnailDimensionResult {
+  const dims = readImageDimensions(buffer);
+  if (!dims) return { ok: true }; // non-image or unreadable — not our job here
+
+  if (dims.width > maxWidth || dims.height > maxHeight) {
+    return {
+      ok: false,
+      status: 422,
+      error: `Image dimensions ${dims.width}×${dims.height} exceed the maximum allowed ${maxWidth}×${maxHeight}`,
+    };
+  }
+
+  return { ok: true };
+}
+
 export type UploadValidationResult =
   | { ok: true; contentType: string }
   | { ok: false; status: 415; error: string };

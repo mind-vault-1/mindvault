@@ -140,7 +140,12 @@ describe("tools over a real session", () => {
 
     await client.callTool({ name: "mindvault_echo", arguments: { text: "x", n: 1 } });
 
-    expect(dispatchTool).toHaveBeenCalledWith("mindvault_echo", { text: "x", n: 1 }, undefined);
+    expect(dispatchTool).toHaveBeenCalledWith(
+      "mindvault_echo",
+      { text: "x", n: 1 },
+      undefined,
+      expect.anything(),
+    );
   });
 
   it("attaches structured content when the behaviour supplies it", async () => {

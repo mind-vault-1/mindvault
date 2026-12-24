@@ -25,6 +25,9 @@ export interface BuyState {
  * the settlement result (tx hash, receipt, or download).
  *
  * @param address - The connected wallet address, or null when disconnected.
+ * @returns The current purchase status, result, error, a `buy` function that
+ * starts a purchase for an access URL, and a `reset` function that returns to
+ * the idle state.
  */
 export function useBuyResource(address: string | null): BuyState {
   const [status, setStatus] = useState<BuyStatus>("idle");
