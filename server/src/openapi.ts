@@ -145,6 +145,22 @@ export const openApiSpec = {
           createdAt: { type: "string", format: "date-time" },
         },
       },
+      LeasePricesResponse: {
+        type: "object",
+        properties: {
+          resourceId: { type: "string" },
+          prices: {
+            type: "object",
+            properties: {
+              hour: { type: "string", example: "0.5" },
+              day: { type: "string", example: "2.5" },
+              week: { type: "string", example: "10" },
+            },
+            required: ["hour", "day", "week"],
+          },
+        },
+        required: ["resourceId", "prices"],
+      },
       VerificationResult: {
         type: "object",
         properties: {

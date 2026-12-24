@@ -2,6 +2,7 @@ import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
 import {
   Client,
   Errors,
+  LeaseTier,
   listResources,
   networkPassphraseForX402,
   type Lease,
@@ -102,6 +103,23 @@ export async function isLeaseActive(resourceId: string, holder: string): Promise
  */
 export function usdcToStroops(usdc: string): bigint {
   return BigInt(Math.round(parseFloat(usdc) * 10_000_000));
+}
+
+/**
+ * Quote the on-chain lease price (in USDC stroops) for one tier of a resource.
+ * Throws an error flagged with `notFound` when the contract returns NotFound so
+ * HTTP routes can map it to a 404 without parsing error strings.
+ */
+export async function getLeasePrice(id: string, tier: LeaseTier): Promise<bigint> {
+  const tx = await (registryClient as any).lease_price({ resource_id: id, tier });
+  const result = tx.result;
+  if (result.isErr()) {
+    const err = result.unwrapErr();
+    const error = new Error(err.message) as Error & { notFound?: boolean };
+    error.notFound = err.message === Errors[2].message;
+    throw error;
+  }
+  return result.unwrap() as bigint;
 }
 
 /**
