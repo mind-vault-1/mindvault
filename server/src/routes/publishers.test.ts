@@ -37,13 +37,31 @@ vi.mock("../db/client.js", () => ({
     select: (_cols: unknown) => ({
       from: (table: unknown) => {
         if (table === PUBLISHERS_MARKER) {
-          return { where: () => Promise.resolve(publishersLookupRows) };
+          return {
+            where: () => Promise.resolve(publishersLookupRows),
+            then: (
+              onFulfilled?: (rows: typeof publishersLookupRows) => unknown,
+              onRejected?: (reason: unknown) => unknown,
+            ) => Promise.resolve(publishersLookupRows).then(onFulfilled, onRejected),
+          };
         }
         if (table === RESOURCES_MARKER) {
-          return { where: () => Promise.resolve(resourcesRows) };
+          return {
+            where: () => Promise.resolve(resourcesRows),
+            then: (
+              onFulfilled?: (rows: typeof resourcesRows) => unknown,
+              onRejected?: (reason: unknown) => unknown,
+            ) => Promise.resolve(resourcesRows).then(onFulfilled, onRejected),
+          };
         }
         if (table === PAYMENTS_MARKER) {
-          return { where: () => Promise.resolve(paymentsRows) };
+          return {
+            where: () => Promise.resolve(paymentsRows),
+            then: (
+              onFulfilled?: (rows: typeof paymentsRows) => unknown,
+              onRejected?: (reason: unknown) => unknown,
+            ) => Promise.resolve(paymentsRows).then(onFulfilled, onRejected),
+          };
         }
         throw new Error("unexpected table in select().from()");
       },
@@ -317,6 +335,68 @@ describe("GET /publishers/me/analytics — auth + aggregation (#294)", () => {
       id: "res-1",
       totalSales: 1,
       totalEarned: "5.0000",
+    });
+  });
+});
+
+describe("GET /publishers/:address — public creator profile (#1384)", () => {
+  beforeEach(() => {
+    publishersLookupRows = [];
+    resourcesRows = [];
+    paymentsRows = [];
+  });
+
+  it("returns 404 for an unknown publisher wallet", async () => {
+    const res = await request(createTestApp()).get("/publishers/GUNKNOWN");
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("No publisher found for this wallet");
+  });
+
+  it("returns public stats and omits sensitive fields", async () => {
+    publishersLookupRows = [authedPublisher];
+    resourcesRows = [
+      { id: "res-1", listed: true, verificationStatus: "verified" },
+      { id: "res-2", listed: false, verificationStatus: "pending" },
+    ];
+    paymentsRows = [
+      { resourceId: "res-1", recipientAddress: "GALICE", amount: "5.00" },
+      { resourceId: "res-1", recipientAddress: "GALICE", amount: "2.50" },
+      { resourceId: "res-2", recipientAddress: "GSOMEONE_ELSE", amount: "99.00" },
+    ];
+
+    const res = await request(createTestApp()).get("/publishers/GALICE");
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({
+      id: "pub-1",
+      name: "Alice",
+      walletAddress: "GALICE",
+      stats: {
+        totalResources: 2,
+        listedResources: 1,
+        verifiedResources: 1,
+        totalSales: 2,
+        totalEarned: "7.5000",
+        currency: "USDC",
+      },
+    });
+    expect(res.body.email).toBeUndefined();
+    expect(res.body.apiKeyHash).toBeUndefined();
+  });
+
+  it("returns zeroed stats for a publisher with no resources", async () => {
+    publishersLookupRows = [authedPublisher];
+
+    const res = await request(createTestApp()).get("/publishers/GALICE");
+
+    expect(res.status).toBe(200);
+    expect(res.body.stats).toMatchObject({
+      totalResources: 0,
+      listedResources: 0,
+      verifiedResources: 0,
+      totalSales: 0,
+      totalEarned: "0.0000",
     });
   });
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useCallback } from "react";
+import React, { useCallback, useEffect, useRef, type ReactNode } from "react";
 
 interface ToastProps {
   message: string;
@@ -7,6 +7,23 @@ interface ToastProps {
   duration?: number;
   /** When set, displays a selectable URL below the message (e.g. clipboard fallback). */
   fallbackUrl?: string;
+}
+
+/**
+ * Persistent live region for toast messages. Keep this mounted even when there
+ * is no toast so assistive technology can announce messages added later.
+ */
+export function ToastRegion({ children }: { children?: ReactNode }) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+      className="fixed bottom-6 right-6 z-50 flex max-w-sm flex-col gap-2"
+    >
+      {children}
+    </div>
+  );
 }
 
 /**
@@ -38,11 +55,7 @@ export function Toast({ message, onDismiss, duration = 2500, fallbackUrl }: Toas
   }, []);
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="fixed bottom-6 right-6 z-50 flex max-w-sm flex-col gap-2 rounded-lg bg-gray-900 px-4 py-3 text-sm font-medium text-white shadow-lg dark:bg-gray-100 dark:text-gray-900"
-    >
+    <div className="flex flex-col gap-2 rounded-lg bg-gray-900 px-4 py-3 text-sm font-medium text-white shadow-lg dark:bg-gray-100 dark:text-gray-900">
       <span>{message}</span>
       {fallbackUrl && (
         <input
