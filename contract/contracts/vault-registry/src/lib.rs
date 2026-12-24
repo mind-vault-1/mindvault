@@ -1,4 +1,5 @@
 #![no_std]
+#![allow(clippy::too_many_arguments)]
 //! MindVault on-chain vault registry.
 //!
 //! Records each vault resource on Stellar: its creator, price (in USDC base
@@ -2960,7 +2961,7 @@ impl VaultRegistry {
 
         // Phase 2: plan the index delta against the previous tags.
         let prev_tags = resource.tags.clone();
-        let (removed, added) = Self::tag_set_delta(&env, &prev_tags, &norm_tags);
+        let (_removed, _added) = Self::tag_set_delta(&env, &prev_tags, &norm_tags);
 
         // Update the tag index: remove the resource from each old tag's index
         // entry, then add it to each new tag's entry. Only done once — the
@@ -3772,12 +3773,9 @@ impl VaultRegistry {
 
     /// Number of resources currently owned by `creator` in `state`. The read
     /// walks the creator's resource index; no storage is written and no event
-    /// is emitted, so rejected reads cannot change state.
-    pub fn creator_resource_state_count(
-        env: Env,
-        creator: Address,
-        state: ResourceState,
-    ) -> u32 {
+    /// is emitted, so rejected reads cannot change state. Tombstoned resources
+    /// are removed from the creator index, so `Tombstoned` returns `0`.
+    pub fn creator_resource_state_count(env: Env, creator: Address, state: ResourceState) -> u32 {
         let ids = Self::creator_list(&env, &creator);
         let mut count = 0u32;
         for i in 0..ids.len() {
@@ -5844,6 +5842,7 @@ impl VaultRegistry {
     /// and the fee recipient. The destination share is floored independently
     /// and the recipient receives the remainder, so the two legs always add up
     /// to the persisted platform fee even for sub-base-unit amounts.
+    #[cfg(test)]
     fn fee_destination_amount(platform_amount: i128, destination_bps: u32) -> i128 {
         platform_amount * i128::from(destination_bps) / i128::from(FEE_BPS_DENOM)
     }
@@ -6503,7 +6502,11 @@ impl VaultRegistry {
         while i < total && items.len() < page_size {
             let receipt_id = ids.get(i).unwrap();
             let key = DataKey::PaymentReceipt(receipt_id);
-            if let Some(receipt) = env.storage().persistent().get::<DataKey, PaymentReceipt>(&key) {
+            if let Some(receipt) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, PaymentReceipt>(&key)
+            {
                 Self::bump_persistent(&env, &key);
                 items.push_back(receipt);
             }
@@ -7920,7 +7923,7 @@ impl VaultRegistry {
             .persistent()
             .get(&index_key)
             .unwrap_or_else(|| Vec::new(&env));
-        if index.len() != 0 {
+        if !index.is_empty() {
             Self::bump_persistent(&env, &index_key);
         }
 

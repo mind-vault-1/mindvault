@@ -256,6 +256,42 @@ curl -s -X POST http://localhost:4021/resources/<id>/ownership \
 | Need to skip hooks temporarily | `git commit --no-verify` (use sparingly — CI will still catch issues) |
 | Commit message rejected        | Use `type: description` format, e.g. `feat: add PWA manifest`         |
 
+## Good first contribution walkthrough
+
+This walkthrough goes from picking an issue to opening a pull request. Issues
+labelled **Stellar Wave** are part of the contributor program and are good
+places to start. Comment on the issue to get assigned before you begin.
+
+1. **Pick an issue.** Browse the open issues and look for labels such as
+   `good first issue` or **Stellar Wave**. Read the issue body, especially the
+   "Where to look" and "Done when" sections. Comment on the issue to ask for
+   assignment and wait for a maintainer to assign you.
+2. **Fork and branch.** Fork the repository, clone your fork, and create a
+   branch with a descriptive name:
+
+   ```bash
+   git clone https://github.com/<your-account>/mindvault.git
+   cd mindvault
+   git checkout -b feat/short-description
+   ```
+
+3. **Make a focused change.** Change only what the issue asks for. Read
+   [`docs/local-setup.md`](docs/local-setup.md) if you need to run the stack
+   locally. Add or update tests only when the issue asks for them.
+4. **Follow Conventional Commits.** Commit messages and PR titles must match
+   the Conventional Commits format (for example, `docs: add setup notes` or
+   `fix(auth): reject expired tokens`). The `commit-msg` Husky hook checks this
+   locally, and CI checks the PR title. See
+   [commitlint.config.cjs](commitlint.config.cjs) for the rules.
+5. **Run checks.** Run the checks that cover your change. `pnpm test` covers
+   the TypeScript packages, `pnpm contract:test` covers the Rust contract, and
+   `pnpm lint` / `pnpm exec prettier --check` check style. If you changed
+   contracts only, see the contract-only steps above. You can run
+   `make validate` for the full local gate.
+6. **Open a PR.** Push your branch and open a pull request against `main`.
+   Describe what changed, why, and how you tested it. Link the issue with
+   `Closes #<number>`. Wait for CI checks to pass and address review comments.
+
 ## Good first issues
 
 These are drawn from the README's "What Is Not Yet Built" — great starting points:
