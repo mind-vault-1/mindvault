@@ -3636,6 +3636,25 @@ impl VaultRegistry {
                 }
             }
         }
+        if state == ResourceState::Tombstoned {
+            let total: u32 = env
+                .storage()
+                .instance()
+                .get(&DataKeyExt::TombstoneCount)
+                .unwrap_or(0);
+            for i in 0..total {
+                let key = DataKeyExt::Tombstone(i);
+                if let Some(record) = env
+                    .storage()
+                    .persistent()
+                    .get::<DataKeyExt, TombstoneRecord>(&key)
+                {
+                    if record.creator == creator {
+                        count += 1;
+                    }
+                }
+            }
+        }
         count
     }
 
@@ -7428,6 +7447,17 @@ impl VaultRegistry {
         Self::validate_resource_id(&resource_id)?;
         let resource = Self::load(&env, &resource_id)?;
         Self::tier_price(&env, resource.price, tier)
+    }
+
+    /// Return the canonical lease tiers with their durations in ledgers and
+    /// price multipliers. The order is stable and follows the `LeaseTier`
+    /// discriminants: `Hour`, `Day`, then `Week`.
+    pub fn lease_tiers(env: Env) -> Vec<(LeaseTier, u32, i128)> {
+        let mut tiers = Vec::new(&env);
+        tiers.push_back((LeaseTier::Hour, LEASE_HOUR_LEDGERS, LEASE_HOUR_MULTIPLIER));
+        tiers.push_back((LeaseTier::Day, LEASE_DAY_LEDGERS, LEASE_DAY_MULTIPLIER));
+        tiers.push_back((LeaseTier::Week, LEASE_WEEK_LEDGERS, LEASE_WEEK_MULTIPLIER));
+        tiers
     }
 
     /// Read-only quote for a lease: returns both price (in USDC stroops) and

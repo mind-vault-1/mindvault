@@ -1485,6 +1485,10 @@ pub struct Lease {
 | `Day`  | 17 280 ledgers               | 5 × per-request price  |
 | `Week` | 120 960 ledgers              | 20 × per-request price |
 
+Clients can call `lease_tiers()` to read this configuration directly from the
+contract. Each returned tuple is `(tier, duration_ledgers, multiplier)` and the
+order is stable: `Hour`, `Day`, `Week`.
+
 Three entry points write a lease. `buy_lease` is the holder's own path: it
 records the lease as `Pending` with the hash of the USDC transfer the holder
 made, and a settler promotes it with `settle_lease` once that transfer is

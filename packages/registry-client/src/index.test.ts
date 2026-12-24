@@ -240,6 +240,7 @@ describe("generated bindings (drift guard)", () => {
     "is_verifier",
     "lease_is_active",
     "lease_price",
+    "lease_tiers",
     "list",
     "list_by_creator",
     "list_by_creator_page",

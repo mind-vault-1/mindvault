@@ -13035,6 +13035,17 @@ fn payment_receipt_page_filters_by_buyer_and_resource_and_paginates() {
 }
 
 #[test]
+fn lease_tiers_exposes_canonical_durations_and_multipliers() {
+    let (env, _creator, _admin, _settler, client) = setup_with_settler();
+    let mut expected = Vec::new(&env);
+    expected.push_back((LeaseTier::Hour, LEASE_HOUR_LEDGERS, LEASE_HOUR_MULTIPLIER));
+    expected.push_back((LeaseTier::Day, LEASE_DAY_LEDGERS, LEASE_DAY_MULTIPLIER));
+    expected.push_back((LeaseTier::Week, LEASE_WEEK_LEDGERS, LEASE_WEEK_MULTIPLIER));
+
+    assert_eq!(client.lease_tiers(), expected);
+}
+
+#[test]
 fn revoked_lease_stays_inactive_through_resource_lifecycle() {
     let (env, creator, admin, settler, client) = setup_with_settler();
     let id = register_priced(&env, &creator, &client, "leaselcy", 1_000_000);
