@@ -8,6 +8,7 @@ import { getLogger } from "../lib/logger.js";
 import { network, sharedX402ResourceServer } from "../lib/x402.js";
 import { getResource } from "../services/registryClient.js";
 import { getOnChainPrice, normalizeUsdcPrice } from "../lib/stellarRegistry.js";
+import { NO_STORE_CACHE_CONTROL } from "../utils/cacheControl.js";
 
 // Cache middleware instances by resource ID to avoid re-creating on every request
 const middlewareCache = new Map<
@@ -17,6 +18,9 @@ const middlewareCache = new Map<
 const CACHE_TTL_MS = 60_000; // 1 minute
 
 export async function dynamicPaywall(req: Request, res: Response, next: NextFunction) {
+  if (typeof res.setHeader === "function") {
+    res.setHeader("Cache-Control", NO_STORE_CACHE_CONTROL);
+  }
   const resourceId = req.params.id as string;
 
   const resource = await db
@@ -111,6 +115,16 @@ export async function dynamicPaywall(req: Request, res: Response, next: NextFunc
   // Check cache with final price as part of cache key
   const cacheKey = `${resourceId}:${finalPrice}`;
   const cached = middlewareCache.get(cacheKey);
+
+  // Record 402 responses for Prometheus. We hook finish rather than wrapping
+  // the middleware return value because paymentMiddleware writes the 402 itself
+  // and does not call next().
+  res.on("finish", () => {
+    if (res.statusCode === 402) {
+      incPaywall402(resourceId);
+    }
+  });
+
   if (cached && cached.expiresAt > Date.now()) {
     return cached.mw(req, res, next);
   }

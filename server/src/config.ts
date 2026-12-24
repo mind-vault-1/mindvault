@@ -40,6 +40,10 @@ const envSchema = z.object({
 
   // Limits
   MAX_FILE_SIZE_MB: z.coerce.number().default(50),
+  // Maximum pixel dimensions for uploaded thumbnail images. Uploads whose
+  // width or height exceeds these values are rejected with 422.
+  MAX_THUMBNAIL_WIDTH: z.coerce.number().int().positive().default(4096),
+  MAX_THUMBNAIL_HEIGHT: z.coerce.number().int().positive().default(4096),
   // Explicit JSON body limit for express.json() (e.g. "1mb", "512kb").
   MAX_JSON_BODY_SIZE: z.string().default("1mb"),
   // Comma-separated allowlist of accepted upload content types (#87).

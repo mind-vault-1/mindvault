@@ -10,6 +10,16 @@ describe("usdcToStroops", () => {
     expect(usdcToStroops("1")).toBe(10_000_000n);
   });
 
+  it("normalizes leading zeros in whole numbers", () => {
+    expect(usdcToStroops("0007")).toBe(70_000_000n);
+  });
+
+  it("normalizes leading zeros in decimal amounts", () => {
+    expect(usdcToStroops("0007.5")).toBe(75_000_000n);
+    expect(usdcToStroops("000.50")).toBe(5_000_000n);
+    expect(usdcToStroops("0000")).toBe(0n);
+  });
+
   it("converts zero", () => {
     expect(usdcToStroops("0")).toBe(0n);
   });

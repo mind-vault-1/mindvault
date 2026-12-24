@@ -14,6 +14,7 @@ import { startPoolMetrics, stopPoolMetrics } from "./db/client.js";
 import { startRetryPendingWorker, stopRetryPendingWorker } from "./workers/retryPendingWorker.js";
 import { startEventListener, stopEventListener } from "./workers/eventListener.js";
 import { closeRateLimitStore } from "./lib/rateLimit/index.js";
+import { runGracefulShutdown } from "./lib/shutdown.js";
 
 initSentry();
 
@@ -35,56 +36,26 @@ const server: Server = app.listen(config.PORT, () => {
   startPoolMetrics();
 });
 
-let shuttingDown = false;
+const shuttingDownRef = { value: false };
 
-async function gracefulShutdown(signal: string): Promise<void> {
-  if (shuttingDown) return;
-  shuttingDown = true;
-
-  stopRetryPendingWorker();
-  stopEventListener();
-  stopPoolMetrics();
-
-  // Stop passing readiness checks so load balancers drain us before we close.
-  beginShutdown();
-  rootLogger.info(
-    { event: "shutdown_start", signal, inFlight: inFlightCount() },
-    "graceful shutdown started",
+function gracefulShutdown(signal: string): Promise<void> {
+  return runGracefulShutdown(
+    signal,
+    {
+      stopRetryPendingWorker,
+      stopEventListener,
+      stopPoolMetrics,
+      beginShutdown,
+      inFlightCount,
+      whenDrained,
+      server,
+      closeRateLimitStore,
+      endPgClient: (opts) => pgClient.end(opts),
+      gracefulShutdownTimeoutMs: config.GRACEFUL_SHUTDOWN_TIMEOUT_MS,
+      exit: process.exit.bind(process),
+    },
+    shuttingDownRef,
   );
-
-  // Stop accepting new connections; existing ones keep being served.
-  server.close();
-
-  // Wait for in-flight requests to finish, bounded by the configured grace period.
-  let timedOut = false;
-  let drainTimer: ReturnType<typeof setTimeout>;
-  const deadline = new Promise<void>((resolve) => {
-    drainTimer = setTimeout(() => {
-      timedOut = true;
-      resolve();
-    }, config.GRACEFUL_SHUTDOWN_TIMEOUT_MS);
-  });
-
-  await Promise.race([whenDrained(), deadline]);
-  clearTimeout(drainTimer!);
-
-  if (timedOut && inFlightCount() > 0) {
-    rootLogger.warn(
-      { event: "shutdown_drain_timeout", inFlight: inFlightCount() },
-      "drain timed out with requests still in flight; forcing close",
-    );
-  }
-
-  try {
-    await closeRateLimitStore();
-    await pgClient.end({ timeout: 5 });
-    const forced = timedOut && inFlightCount() > 0;
-    rootLogger.info({ event: "shutdown_complete", signal, forced }, "graceful shutdown complete");
-    process.exit(forced ? 1 : 0);
-  } catch (err) {
-    rootLogger.error({ event: "shutdown_error", err }, "error closing database pool");
-    process.exit(1);
-  }
 }
 
 process.on("SIGTERM", () => void gracefulShutdown("SIGTERM"));

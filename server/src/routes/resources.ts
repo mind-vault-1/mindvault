@@ -1,4 +1,5 @@
 import { Router, type Router as RouterType } from "express";
+import { createHash } from "node:crypto";
 import { apiKeyAuth } from "../middleware/apiKeyAuth.js";
 import { requestSignatureAuth } from "../middleware/requestSignatureAuth.js";
 import { singleFileUpload, validateUploadContentType } from "../middleware/uploadGuards.js";
@@ -6,6 +7,7 @@ import { validate, validateFields } from "../middleware/validate.js";
 import {
   filePublishBodySchema,
   catalogQuerySchema,
+  recentQuerySchema,
   linkPublishSchema,
   registerResourceSchema,
   preparePriceSchema,
@@ -20,6 +22,7 @@ import {
   createLinkResource,
   listCatalog,
   countCatalog,
+  listRecentResources,
   getResourceMeta,
   getVerificationDetails,
   delistResource,
@@ -38,17 +41,57 @@ import {
   NETWORK_PASSPHRASE,
   registryClient,
   registryKeypair,
+  getLeasePrice,
   setPrice,
   transferOwnership,
   buildRegisterTx,
   submitSignedTx,
 } from "../services/registryClient.js";
 import { parsePayerFromXPayment } from "../lib/parseXPayment.js";
+import {
+  NO_STORE_CACHE_CONTROL,
+  PUBLIC_READ_CACHE_CONTROL,
+  noStorePaywalledResponse,
+} from "../utils/cacheControl.js";
 
 const router: RouterType = Router();
 
 const DEFAULT_PAGE_LIMIT = 20;
 const MAX_PAGE_LIMIT = 100;
+
+function normalizeWeakTag(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith("W/") ? trimmed.slice(2) : trimmed;
+}
+
+/**
+ * Evaluate If-None-Match using weak comparison (RFC 9110 §13.1.2).
+ * Supports `*`, a single entity tag, and comma-separated entity tags.
+ */
+function ifNoneMatchMatches(header: string | undefined, currentEtag: string): boolean {
+  if (!header) return false;
+  const trimmed = header.trim();
+  if (!trimmed) return false;
+
+  const tags: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (const ch of trimmed) {
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+    } else if (ch === "," && !inQuotes) {
+      tags.push(current.trim());
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  tags.push(current.trim());
+
+  const currentValue = normalizeWeakTag(currentEtag);
+  return tags.some((tag) => tag === "*" || normalizeWeakTag(tag) === currentValue);
+}
 
 // POST /resources — publish a resource (authenticated)
 router.post(
@@ -183,13 +226,83 @@ router.get("/resources", async (req, res) => {
   res.setHeader("X-Limit", String(limit));
   res.setHeader("X-Offset", String(offset));
   if (nextOffset !== null) res.setHeader("X-Next-Offset", String(nextOffset));
+  res.setHeader("Cache-Control", PUBLIC_READ_CACHE_CONTROL);
+
+  const payload = catalog.map((r) => ({
+    ...r,
+    accessUrl: `${config.BASE_URL}/resources/${r.id}`,
+  }));
+  const body = JSON.stringify(payload);
+  const etag = `W/"${createHash("sha256").update(body, "utf8").digest("hex")}"`;
+
+  res.setHeader("ETag", etag);
+
+  if (ifNoneMatchMatches(req.header("If-None-Match"), etag)) {
+    res.status(304).end();
+    return;
+  }
+
+  res.type("application/json").send(body);
+});
+
+// GET /resources/recent — newest-first feed for the home page (public)
+// Registered before `/resources/:id` so "recent" isn't captured as a resource id.
+router.get("/resources/recent", async (req, res) => {
+  const parsed = recentQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid query params" });
+    return;
+  }
+
+  const limit = parsed.data.limit ?? CATALOG_DEFAULT_LIMIT;
+  const recent = await listRecentResources(limit);
 
   res.json(
-    catalog.map((r) => ({
+    recent.map((r) => ({
       ...r,
       accessUrl: `${config.BASE_URL}/resources/${r.id}`,
     })),
   );
+});
+
+// GET /resources/:id/lease-prices — hour, day and week lease prices (public)
+router.get("/resources/:id/lease-prices", async (req, res) => {
+  const id = req.params.id as string;
+  const cacheKey = `lease-prices:${id}`;
+  const cached = leasePricesCache.get(cacheKey);
+  if (cached) {
+    res.json(cached);
+    return;
+  }
+
+  try {
+    const [hour, day, week] = await Promise.all([
+      getLeasePrice(id, LeaseTier.Hour),
+      getLeasePrice(id, LeaseTier.Day),
+      getLeasePrice(id, LeaseTier.Week),
+    ]);
+
+    const quote: LeasePriceQuote = {
+      resourceId: id,
+      prices: {
+        hour: stroopsToUsdc(hour),
+        day: stroopsToUsdc(day),
+        week: stroopsToUsdc(week),
+      },
+    };
+    leasePricesCache.set(cacheKey, quote);
+    res.json(quote);
+  } catch (err) {
+    if ((err as { notFound?: boolean }).notFound) {
+      res.status(404).json({ error: "Resource not found" });
+      return;
+    }
+    getLogger().warn(
+      { event: "lease_prices_failed", resourceId: id, err },
+      "failed to fetch lease prices from registry",
+    );
+    res.status(502).json({ error: "Failed to fetch lease prices" });
+  }
 });
 
 // GET /resources/:id/meta — resource preview (public)
@@ -199,6 +312,7 @@ router.get("/resources/:id/meta", async (req, res) => {
     res.status(404).json({ error: "Resource not found" });
     return;
   }
+  res.setHeader("Cache-Control", PUBLIC_READ_CACHE_CONTROL);
   res.json({
     ...meta,
     accessUrl: `${config.BASE_URL}/resources/${meta.id}`,
@@ -216,6 +330,46 @@ router.get("/resources/:id/verification", async (req, res) => {
     return;
   }
   res.json(details);
+});
+
+// GET /resources/:id/leases/:holder — on-chain lease status for (resourceId, holder) (public)
+router.get("/resources/:id/leases/:holder", async (req, res) => {
+  const resourceId = req.params.id as string;
+  const holder = req.params.holder as string;
+
+  if (
+    !resourceId ||
+    resourceId.trim().length === 0 ||
+    resourceId.length > 128 ||
+    /\s/.test(resourceId)
+  ) {
+    res.status(400).json({ error: "Invalid resource id" });
+    return;
+  }
+
+  if (!StrKey.isValidEd25519PublicKey(holder) && !StrKey.isValidContract(holder)) {
+    res.status(400).json({ error: "Invalid Stellar address" });
+    return;
+  }
+
+  try {
+    const lease = await getOnChainLease(resourceId, holder);
+    if (!lease) {
+      res.status(404).json({ error: "Lease not found" });
+      return;
+    }
+    res.json(lease);
+  } catch (err) {
+    getLogger().error(
+      { event: "lease_lookup_failed", resourceId, holder, err },
+      "GET /resources/:id/leases/:holder failed",
+    );
+    const message =
+      err instanceof OnChainLookupError
+        ? "Unable to fetch lease from on-chain registry"
+        : "Internal server error";
+    res.status(503).json({ error: message });
+  }
 });
 
 // GET /resources/:id/thumbnail — resource thumbnail (public)
@@ -240,7 +394,8 @@ router.get("/resources/:id/thumbnail", async (req, res) => {
 });
 
 // GET /resources/:id — access resource (x402 paywalled)
-router.get("/resources/:id", dynamicPaywall, async (req, res) => {
+router.get("/resources/:id", noStorePaywalledResponse, dynamicPaywall, async (req, res) => {
+  res.setHeader("Cache-Control", NO_STORE_CACHE_CONTROL);
   const resource = (req as any).resource;
 
   // Record payment — best-effort payer extraction, never blocks delivery

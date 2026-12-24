@@ -321,7 +321,7 @@ fn verifier_status_history_equal_ledger_updates_never_skip_or_duplicate_across_p
             cursor = page.next_cursor;
         }
 
-        assert_eq!(pages, (5u32 + step - 1) / step);
+        assert_eq!(pages, 5u32.div_ceil(step));
         assert_eq!(collected.len(), expected_ids.len());
         for (idx, entry) in collected.iter().enumerate() {
             assert_eq!(entry.ledger, 500u32);
