@@ -25,7 +25,7 @@ fn setup_with_fee_config<'a>(
 
 #[test]
 fn preview_fee_split_no_config_returns_full_amount_to_creator() {
-    let (env, _creator, _admin, client) = setup_with_admin();
+    let (_env, _creator, _admin, client) = setup_with_admin();
     // No set_fee_config call — creator should keep everything.
     let preview = client.preview_fee_split(&1_000_000i128);
     assert_eq!(

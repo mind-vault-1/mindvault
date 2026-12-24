@@ -339,43 +339,64 @@ describe("GET /publishers/me/analytics — auth + aggregation (#294)", () => {
   });
 });
 
-describe("GET /publishers/leaderboard — public leaderboard & caching (#1383)", () => {
+describe("GET /publishers/:address — public creator profile (#1384)", () => {
   beforeEach(() => {
-    publishersLookupRows = [authedPublisher];
-    resourcesRows = [
-      {
-        id: "res-1",
-        publisherId: "pub-1",
-        price: "5.00",
-        listed: true,
-        verificationStatus: "verified",
-      },
-    ];
-    paymentsRows = [
-      {
-        resourceId: "res-1",
-        recipientAddress: "GALICE",
-        amount: "5.00",
-        paidAt: new Date("2026-01-02"),
-      },
-    ];
+    publishersLookupRows = [];
+    resourcesRows = [];
+    paymentsRows = [];
   });
 
-  it("returns sorted leaderboard entries with short public Cache-Control and stale-while-revalidate", async () => {
-    const res = await request(createTestApp()).get("/publishers/leaderboard");
+  it("returns 404 for an unknown publisher wallet", async () => {
+    const res = await request(createTestApp()).get("/publishers/GUNKNOWN");
+
+    expect(res.status).toBe(404);
+    expect(res.body.error).toBe("No publisher found for this wallet");
+  });
+
+  it("returns public stats and omits sensitive fields", async () => {
+    publishersLookupRows = [authedPublisher];
+    resourcesRows = [
+      { id: "res-1", listed: true, verificationStatus: "verified" },
+      { id: "res-2", listed: false, verificationStatus: "pending" },
+    ];
+    paymentsRows = [
+      { resourceId: "res-1", recipientAddress: "GALICE", amount: "5.00" },
+      { resourceId: "res-1", recipientAddress: "GALICE", amount: "2.50" },
+      { resourceId: "res-2", recipientAddress: "GSOMEONE_ELSE", amount: "99.00" },
+    ];
+
+    const res = await request(createTestApp()).get("/publishers/GALICE");
 
     expect(res.status).toBe(200);
-    expect(res.headers["cache-control"]).toBe("public, max-age=30, stale-while-revalidate=60");
-    expect(res.body).toHaveLength(1);
-    expect(res.body[0]).toMatchObject({
+    expect(res.body).toMatchObject({
       id: "pub-1",
       name: "Alice",
       walletAddress: "GALICE",
-      totalResources: 1,
-      listedResources: 1,
-      verifiedResources: 1,
-      totalSales: 1,
-      totalEarned: "5.0000",
+      stats: {
+        totalResources: 2,
+        listedResources: 1,
+        verifiedResources: 1,
+        totalSales: 2,
+        totalEarned: "7.5000",
+        currency: "USDC",
+      },
+    });
+    expect(res.body.email).toBeUndefined();
+    expect(res.body.apiKeyHash).toBeUndefined();
+  });
+
+  it("returns zeroed stats for a publisher with no resources", async () => {
+    publishersLookupRows = [authedPublisher];
+
+    const res = await request(createTestApp()).get("/publishers/GALICE");
+
+    expect(res.status).toBe(200);
+    expect(res.body.stats).toMatchObject({
+      totalResources: 0,
+      listedResources: 0,
+      verifiedResources: 0,
+      totalSales: 0,
+      totalEarned: "0.0000",
     });
   });
 });

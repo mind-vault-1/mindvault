@@ -212,4 +212,67 @@ router.get("/publishers/leaderboard", async (_req, res) => {
   res.json(leaderboard);
 });
 
+// GET /publishers/:address — public creator profile with stats (public)
+// Registered last so it never shadows /publishers/me, /publishers/leaderboard
+// or /publishers/wallet/:address.
+router.get("/publishers/:address", async (req, res) => {
+  const address = req.params.address as string;
+  const publisher = await db
+    .select({
+      id: publishers.id,
+      name: publishers.name,
+      walletAddress: publishers.walletAddress,
+      createdAt: publishers.createdAt,
+    })
+    .from(publishers)
+    .where(eq(publishers.walletAddress, address))
+    .then((rows) => rows[0] ?? null);
+
+  if (!publisher) {
+    res.status(404).json({ error: "No publisher found for this wallet" });
+    return;
+  }
+
+  const pubResources = await db
+    .select({
+      id: resources.id,
+      listed: resources.listed,
+      verificationStatus: resources.verificationStatus,
+    })
+    .from(resources)
+    .where(eq(resources.publisherId, publisher.id));
+
+  const resourceIds = pubResources.map((r) => r.id);
+  let pubPayments: Array<{ resourceId: string; recipientAddress: string; amount: string }> = [];
+  if (resourceIds.length > 0) {
+    pubPayments = await db
+      .select({
+        resourceId: payments.resourceId,
+        recipientAddress: payments.recipientAddress,
+        amount: payments.amount,
+      })
+      .from(payments)
+      .where(inArray(payments.resourceId, resourceIds));
+  }
+
+  const validPayments = pubPayments.filter((p) => p.recipientAddress === publisher.walletAddress);
+  const totalEarned = validPayments.reduce((sum, p) => sum + parseFloat(p.amount), 0);
+
+  // Only non-sensitive fields: never email or apiKeyHash.
+  res.json({
+    id: publisher.id,
+    name: publisher.name,
+    walletAddress: publisher.walletAddress,
+    joinedAt: publisher.createdAt,
+    stats: {
+      totalResources: pubResources.length,
+      listedResources: pubResources.filter((r) => r.listed).length,
+      verifiedResources: pubResources.filter((r) => r.verificationStatus === "verified").length,
+      totalSales: validPayments.length,
+      totalEarned: totalEarned.toFixed(4),
+      currency: "USDC",
+    },
+  });
+});
+
 export default router;

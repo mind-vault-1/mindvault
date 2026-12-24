@@ -30,6 +30,35 @@ const resource = await registry.get({ id: "abc123" });
 console.log(resource.result);
 ```
 
+### More examples
+
+List a page of resources and read a resource's attestation hash:
+
+```ts
+import {
+  createRegistryClient,
+  getAttestationHash,
+  listResources,
+} from "@mindvault/registry-client";
+
+const registry = createRegistryClient({
+  contractId: process.env.VAULT_REGISTRY_CONTRACT_ID!,
+  rpcUrl: process.env.SOROBAN_RPC_URL!,
+});
+
+const page = await listResources(registry, 0, 20);
+for (const item of page) {
+  console.log(item.id, item.price);
+}
+
+const attestationHash = await getAttestationHash({
+  contractId: process.env.VAULT_REGISTRY_CONTRACT_ID!,
+  rpcUrl: process.env.SOROBAN_RPC_URL!,
+  resourceId: "abc123",
+});
+console.log(attestationHash ?? "No attestation hash");
+```
+
 For write calls (`register`, `set_price`, `update_metadata`, `transfer_ownership`) you'll need to provide a signer — see the generated `Client` docs and the `@stellar/stellar-sdk` transaction-signing examples.
 
 ## Regenerating bindings
