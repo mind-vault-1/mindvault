@@ -1541,13 +1541,10 @@ pub enum DataKeyExt {
     TombstoneCount,
     /// Tombstone history entry at a 0-based position.
     Tombstone(u32),
-    /// Ordered holders with a recorded lease on a resource, used by
-    /// `list_leases_by_resource` so a creator can enumerate who holds a
-    /// lease without already knowing the holder addresses.
-    ResourceLeaseIndex(String),
-    /// Admin-configured lease tier price multipliers. Absent from instance
-    /// storage means the compile-time `LEASE_*_MULTIPLIER` defaults apply.
-    LeaseConfig,
+    /// Number of settled payments recorded against a resource, keyed by
+    /// resource id. Incremented once per successful `settle_payment` and
+    /// never decremented by refunds — it measures gross settled sales.
+    ResourceSalesCount(String),
 }
 
 /// Payload of every role grant/revoke event (`addverif`/`rmverif`,
@@ -3187,6 +3184,20 @@ impl VaultRegistry {
         Ok(())
     }
 
+    /// Read the address a pending ownership transfer for `id` targets, or
+    /// `None` when no transfer is proposed — including after the proposal
+    /// has been accepted or cancelled. Bumps the entry's TTL on a
+    /// successful read.
+    pub fn get_pending_transfer(env: Env, id: String) -> Option<Address> {
+        Self::validate_resource_id(&id).ok()?;
+        let key = DataKey::PendingTransfer(id);
+        let pending: Option<Address> = env.storage().persistent().get(&key);
+        if pending.is_some() {
+            Self::bump_persistent(&env, &key);
+        }
+        pending
+    }
+
     /// Set a resource's creator-controlled listing state. Only
     /// `Listed <-> Delisted` transitions are accepted; all other lifecycle
     /// states reject this method with `InvalidLifecycleTransition`.
@@ -4492,6 +4503,15 @@ impl VaultRegistry {
         Self::validate_resource_id(&id)?;
         Self::load(&env, &id)?;
         Ok(Self::listing_revision(&env, &id))
+    }
+
+    /// Listed price of a resource in USDC base units, without loading any
+    /// other field. Errors `NotFound` when no resource is registered under
+    /// `id`.
+    pub fn get_price(env: Env, id: String) -> Result<i128, Error> {
+        Self::validate_resource_id(&id)?;
+        let resource = Self::load(&env, &id)?;
+        Ok(resource.price)
     }
 
     /// Total number of resources successfully registered (monotonic; not decremented on transfer).
@@ -6360,6 +6380,16 @@ impl VaultRegistry {
             Self::bump_persistent(&env, &earnings_key);
         }
 
+        // Gross settled-sales counter for the resource. Incremented once
+        // here and never decremented by refunds: it answers "how many times
+        // has this been bought", not "how much has been kept" (#1350).
+        let sales_key = DataKeyExt::ResourceSalesCount(receipt.resource_id.clone());
+        let sales: u32 = env.storage().persistent().get(&sales_key).unwrap_or(0);
+        env.storage()
+            .persistent()
+            .set(&sales_key, &(sales.saturating_add(1)));
+        Self::bump_persistent(&env, &sales_key);
+
         let deadline = env
             .ledger()
             .sequence()
@@ -6483,6 +6513,64 @@ impl VaultRegistry {
             items,
             next_cursor: if i < total { Some(i) } else { None },
         })
+    }
+
+    /// Whether `buyer` has ever completed a purchase of `resource_id`.
+    /// Counts only receipts that are `Settled` and not fully refunded:
+    /// escrowed (pending) receipts and receipts whose full amount has been
+    /// refunded return `false`. Partially refunded receipts still count.
+    /// Returns `false` for malformed ids or a pair with no receipts.
+    pub fn has_purchased(env: Env, buyer: Address, resource_id: String) -> bool {
+        if Self::validate_resource_id(&resource_id).is_err() {
+            return false;
+        }
+        let page_key = DataKey::PaymentReceiptIds(resource_id, buyer);
+        let ids: Vec<String> = env
+            .storage()
+            .persistent()
+            .get(&page_key)
+            .unwrap_or_else(|| Vec::new(&env));
+        if ids.is_empty() {
+            return false;
+        }
+        Self::bump_persistent(&env, &page_key);
+        for i in 0..ids.len() {
+            let receipt_id = ids.get(i).unwrap();
+            let receipt: PaymentReceipt = match env
+                .storage()
+                .persistent()
+                .get(&DataKey::PaymentReceipt(receipt_id))
+            {
+                Some(receipt) => receipt,
+                None => continue,
+            };
+            if receipt.state != PaymentState::Settled {
+                continue;
+            }
+            if env
+                .storage()
+                .persistent()
+                .has(&DataKeyExt::PaymentFullyRefunded(receipt.receipt_id))
+            {
+                continue;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Number of times a payment for `id` has been settled. Incremented
+    /// only by `settle_payment`; refunds never decrement it — the counter
+    /// tracks gross settled sales, not net retained sales. Unknown or
+    /// malformed ids read as `0`.
+    pub fn resource_sales_count(env: Env, id: String) -> u32 {
+        if Self::validate_resource_id(&id).is_err() {
+            return 0;
+        }
+        env.storage()
+            .persistent()
+            .get(&DataKeyExt::ResourceSalesCount(id))
+            .unwrap_or(0)
     }
 
     /// Record a completed creator-initiated refund for a settled payment.

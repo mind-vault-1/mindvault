@@ -83,7 +83,26 @@ curl -s $BASE/publishers/me/analytics \
 ### Creator leaderboard (public)
 
 ```bash
-curl -s $BASE/publishers/leaderboard | jq '.[0:3]'
+curl -sS "$BASE/publishers/leaderboard" | jq .
+```
+
+Expected response (`200 OK`). The array is ordered by recorded earnings,
+highest first. `totalEarned` is a USDC decimal string.
+
+```json
+[
+  {
+    "id": "clxyz1234",
+    "name": "Alice Creator",
+    "walletAddress": "GB6LGS25BCTVQSIXNCXDTRH5OHKBXFB4CPCNPOCFXCZJVLFAJNL5KHM",
+    "joinedAt": "2026-06-24T13:00:00.000Z",
+    "totalResources": 1,
+    "listedResources": 1,
+    "verifiedResources": 1,
+    "totalSales": 1,
+    "totalEarned": "0.5000"
+  }
+]
 ```
 
 ---
@@ -395,3 +414,168 @@ Expected response:
 ```json
 { "message": "Resource delisted", "id": "swcn98besxpp6t1u8e77fqz3" }
 ```
+
+## Payment Receipts and Buyer History
+
+Both lookups are public. Use the `receipt.paymentId` from a paid link response
+or the `X-Payment-Id` header from a paid file download. The receipt ID is the
+server's payment record ID.
+
+### Look up a receipt
+
+```bash
+PAYMENT_ID='<payment-id>'
+curl -sS "$BASE/payments/$PAYMENT_ID/receipt" | jq .
+```
+
+Expected response (`200 OK`). An unknown ID returns
+`404 {"error":"Receipt not found"}`.
+
+```json
+{
+  "id": "clpayment123",
+  "resourceId": "swcn98besxpp6t1u8e77fqz3",
+  "amount": "0.5000000",
+  "payerAddress": "GBUYER...",
+  "recipientAddress": "GB6LGS25BCTVQSIXNCXDTRH5OHKBXFB4CPCNPOCFXCZJVLFAJNL5KHM",
+  "paidAt": "2026-06-24T13:10:00.000Z"
+}
+```
+
+### List payments for a buyer
+
+```bash
+BUYER_ADDRESS='<buyer-stellar-address>'
+curl -sS "$BASE/buyers/$BUYER_ADDRESS/payments" | jq .
+```
+
+Expected response (`200 OK`). Each entry has the same fields as the receipt
+lookup. The newest payment appears first. An address without matching records
+returns `[]`.
+
+```json
+[
+  {
+    "id": "clpayment123",
+    "resourceId": "swcn98besxpp6t1u8e77fqz3",
+    "amount": "0.5000000",
+    "payerAddress": "GBUYER...",
+    "recipientAddress": "GB6LGS25BCTVQSIXNCXDTRH5OHKBXFB4CPCNPOCFXCZJVLFAJNL5KHM",
+    "paidAt": "2026-06-24T13:10:00.000Z"
+  }
+]
+```
+
+## On-chain Registry Status
+
+```bash
+curl -sS "$BASE/registry/status" | jq .
+```
+
+Expected response (`200 OK`, cached for 30 seconds). The count comes from
+the registry contract and can differ from the number of listed API resources.
+
+```json
+{
+  "contractId": "CREGISTRY...",
+  "network": "testnet",
+  "resourceCount": 42
+}
+```
+
+If the registry lookup fails, the server returns `503`.
+
+```json
+{
+  "error": "registry_unavailable",
+  "message": "Unable to fetch registry status. Please try again later."
+}
+```
+
+## Verification and Thumbnails
+
+Request a payment challenge for the originality check. Retry the same body with
+an x402 client. Include the resource ID to save the result and update the
+resource's verification and listing state.
+
+```bash
+curl -si "$BASE/verify-content" \
+  -H 'Content-Type: application/json' \
+  --data "$(jq -nc --arg id "$RESOURCE_ID" '{content:"Original text to check",resourceId:$id}')"
+```
+
+Download the generated thumbnail for an image resource. A missing thumbnail
+returns `404`.
+
+```bash
+curl -fsS "$BASE/resources/$RESOURCE_ID/thumbnail" -o thumbnail.jpg
+```
+
+## Registry Mutations
+
+Use your own testnet resource and publisher API key. If the deployment enforces
+[request signatures](request-signature.md), sign each mutation's exact request
+body and add the signature headers. For submit calls, use transaction XDR signed
+by the creator wallet for the deployment's network.
+
+The current `GET /resources/:id/register/prepare` handler **delists** the resource
+and returns `{"id":"...","listed":false}` instead of unsigned XDR. Only call this
+example on a disposable resource. See the
+[registration design](creator-signed-registration-flow.md) for the intended flow.
+
+```bash
+curl -sS "$BASE/resources/$RESOURCE_ID/register/prepare" -H "x-api-key: $API_KEY"
+```
+
+Submit an already prepared and signed registration transaction for a verified
+resource. Set `SIGNED_XDR` to the signed transaction for each submit call below.
+
+```bash
+curl -sS "$BASE/resources/$RESOURCE_ID/register" \
+  -H "x-api-key: $API_KEY" -H 'Content-Type: application/json' \
+  --data "$(jq -nc --arg xdr "$SIGNED_XDR" '{signedXdr:$xdr}')"
+```
+
+Prepare and submit a price update. The prepare response is intended to contain
+`unsignedXdr` and `networkPassphrase`. The current handler reads `newPrice` after
+validating a body with `price`, so preparation may fail on this revision.
+
+```bash
+curl -sS "$BASE/resources/$RESOURCE_ID/price/prepare" \
+  -H "x-api-key: $API_KEY" -H 'Content-Type: application/json' \
+  --data '{"price":"0.75"}'
+
+# Set SIGNED_XDR to the signed price transaction before submitting.
+curl -sS "$BASE/resources/$RESOURCE_ID/price" \
+  -H "x-api-key: $API_KEY" -H 'Content-Type: application/json' \
+  --data "$(jq -nc --arg xdr "$SIGNED_XDR" '{signedXdr:$xdr,price:"0.75"}')"
+```
+
+Prepare an ownership transfer, sign the returned transaction, and submit it
+with the same destination address.
+
+```bash
+NEW_CREATOR='<new-creator-stellar-address>'
+curl -sS "$BASE/resources/$RESOURCE_ID/ownership/prepare" \
+  -H "x-api-key: $API_KEY" -H 'Content-Type: application/json' \
+  --data "$(jq -nc --arg creator "$NEW_CREATOR" '{newCreator:$creator}')"
+
+# Set SIGNED_XDR to the signed ownership transaction before submitting.
+curl -sS "$BASE/resources/$RESOURCE_ID/ownership" \
+  -H "x-api-key: $API_KEY" -H 'Content-Type: application/json' \
+  --data "$(jq -nc --arg xdr "$SIGNED_XDR" --arg creator "$NEW_CREATOR" '{signedXdr:$xdr,newCreator:$creator}')"
+```
+
+## Operations and API Discovery
+
+```bash
+curl -si "$BASE/health/ready"
+curl -sS "$BASE/openapi.json" | jq .
+curl -fsS "$BASE/docs" -o mindvault-swagger.html
+curl -sS "$BASE/metrics" -H "Authorization: Bearer $METRICS_TOKEN"
+```
+
+Readiness checks the database and Soroban RPC and returns `503` when the
+service is unready. The OpenAPI endpoint returns JSON and `/docs` serves Swagger
+UI HTML. The metrics endpoint returns Prometheus text when the server has a
+metrics token configured and the request supplies that token.

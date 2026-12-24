@@ -32,6 +32,24 @@ The verification step helps keep the catalog useful by checking submitted resour
 
 No. MindVault uses HTTP 402 and wallet-signed payment proof instead of account-gated subscriptions. A buyer needs a compatible wallet or x402-aware client, enough USDC for the resource price, and the protected resource URL.
 
+### Why does my purchase show pending?
+
+Pending means the final settlement has yet to be confirmed. In the web checkout,
+your wallet signs a USDC payment and the x402 facilitator checks and submits it
+to Stellar. When settlement succeeds, MindVault can deliver the resource and the
+creator receives the payment.
+
+If you are tracking a vault-registry receipt, its initial state is called
+`Escrowed`. A settler is an account approved by the registry admin to record
+payments and mark eligible receipts `Settled`. That update records settlement
+and counts the payment toward creator earnings. The x402 facilitator handles the
+actual USDC transfer separately.
+
+If the purchase stays pending, look up the transaction hash on the correct
+Stellar network before attempting another payment. If the transfer succeeded but
+the resource is still unavailable, follow the
+[x402 payment troubleshooting guide](x402-payment-troubleshooting.md).
+
 ### What happens if payment succeeds but content is not delivered?
 
 Start with the transaction hash and the x402 response details. Confirm the USDC transfer settled on Stellar Explorer, then follow the checks in [x402 payment troubleshooting](x402-payment-troubleshooting.md). Operators can also compare local records with chain state using the reconciliation flow.
@@ -71,4 +89,3 @@ The current documented demo flow uses Stellar testnet and testnet USDC. Producti
 ### Where can I inspect payments and contract state?
 
 Use Stellar Explorer for transaction hashes, wallet balances, and contract interactions. MindVault docs also include the [deployment runbook](deployment-runbook.md), [reconciliation guide](reconciliation.md), and [architecture overview](architecture.md) for operator-level debugging.
-
