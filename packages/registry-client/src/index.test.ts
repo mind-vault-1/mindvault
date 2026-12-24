@@ -190,6 +190,7 @@ describe("generated bindings (drift guard)", () => {
     "creator_resource_count",
     "creator_resource_state_count",
     "delist",
+    "delist_many",
     "emergency_delist",
     "exists",
     "exists_many",

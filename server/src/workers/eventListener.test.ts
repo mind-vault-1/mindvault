@@ -52,8 +52,13 @@ import {
   extractNextTags,
   handleSetTagsEvent,
   pollEvents,
+  LEDGER_TRACKER_PATH,
   type SorobanEvent,
 } from "./eventListener.js";
+
+function seedLastLedger(lastLedger: number): void {
+  mocks.trackerFiles.set(LEDGER_TRACKER_PATH, JSON.stringify({ lastLedger }));
+}
 
 function makeEvent(nextTags: string[] | null, id = "res-1"): SorobanEvent {
   return {

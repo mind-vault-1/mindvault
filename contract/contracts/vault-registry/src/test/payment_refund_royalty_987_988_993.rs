@@ -24,6 +24,7 @@ fn setup_settled_payment<'a>() -> (
     (env, creator, settler, payer, client, payment_id)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_refund(
     env: &Env,
     client: &VaultRegistryClient<'_>,

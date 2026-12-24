@@ -149,6 +149,10 @@ pub const MAX_BATCH_METADATA_UPDATES: u32 = 10;
 /// Maximum number of listing-state changes accepted by one `set_listed_many`
 /// call.
 pub const MAX_BATCH_LISTING_UPDATES: u32 = 10;
+/// Maximum number of resource ids accepted by one `delist_many` call. An
+/// empty or oversized batch is rejected with [`Error::BatchTooLarge`] before
+/// any storage is written, matching `set_listed_many`.
+pub const MAX_BATCH_DELIST: u32 = 10;
 /// Maximum number of lifecycle states returned by `get_resource_states`.
 pub const MAX_BATCH_RESOURCE_STATES: u32 = 20;
 /// Maximum number of leases returned by a status lookup.
@@ -277,6 +281,7 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("set_listed", "creator"),
     ("set_listed_many", "creator"),
     ("delist", "creator"),
+    ("delist_many", "creator"),
     ("freeze_resource", "creator"),
     ("open_dispute", "admin"),
     ("resolve_dispute", "admin"),
@@ -1983,6 +1988,7 @@ impl VaultRegistry {
     /// so equivalent spellings of the same digest produce one canonical value.
     /// Rejects empty, malformed, or over-long hashes (`ContentHashTooLong`).
     /// All other validation matches `register`.
+    #[allow(clippy::too_many_arguments)]
     pub fn register_with_hash(
         env: Env,
         creator: Address,
@@ -3081,6 +3087,61 @@ impl VaultRegistry {
     /// Delist a resource (convenience method for set_listed(false)). Only the creator may call this.
     pub fn delist(env: Env, id: String) -> Result<(), Error> {
         Self::set_listed(env, id, false)
+    }
+
+    /// Delist up to [`MAX_BATCH_DELIST`] resources owned by `creator` in one
+    /// call, under a single creator authorization — the batch counterpart of
+    /// [`VaultRegistry::delist`].
+    ///
+    /// Atomic: every id is validated (id format, existence, ownership, and a
+    /// `Listed` or `Delisted` current state) before anything is written. If
+    /// any id fails, the call errors with that id's error and no resource,
+    /// listed count, or event changes. An empty or oversized batch fails with
+    /// `BatchTooLarge`; a resource owned by someone else fails with
+    /// `Unauthorized`; a frozen, disputed, or tombstoned resource fails with
+    /// `InvalidLifecycleTransition`, exactly as `delist` would.
+    ///
+    /// Duplicate ids are de-duplicated, and an id that is already `Delisted`
+    /// is skipped without a write or event; every changed resource emits its
+    /// own `setlisted` event, as `set_listed` does.
+    pub fn delist_many(env: Env, creator: Address, ids: Vec<String>) -> Result<(), Error> {
+        creator.require_auth();
+        Self::require_not_paused(&env)?;
+        if ids.is_empty() || ids.len() > MAX_BATCH_DELIST {
+            return Err(Error::BatchTooLarge);
+        }
+
+        let mut pending: alloc::vec::Vec<Resource> = alloc::vec::Vec::new();
+        for id in ids.iter() {
+            Self::validate_resource_id(&id)?;
+            let resource = Self::load(&env, &id)?;
+            if resource.creator != creator {
+                return Err(Error::Unauthorized);
+            }
+            if !matches!(
+                resource.state,
+                ResourceState::Listed | ResourceState::Delisted
+            ) {
+                return Err(Error::InvalidLifecycleTransition);
+            }
+            if pending.iter().any(|queued| queued.id == id) {
+                continue;
+            }
+            pending.push(resource);
+        }
+
+        for mut resource in pending {
+            if resource.state == ResourceState::Delisted {
+                continue;
+            }
+            let old_listed = resource.listed;
+            Self::transition_state(&env, &mut resource, ResourceState::Delisted);
+            env.events().publish(
+                (symbol_short!("setlisted"), resource.id),
+                (old_listed, false),
+            );
+        }
+        Ok(())
     }
 
     /// Freeze an otherwise active resource. The creator may freeze a listed or
@@ -6390,6 +6451,7 @@ impl VaultRegistry {
 
     /// Like [`Self::record_creator_refund`], with an optional bounded hash of
     /// the off-chain dispute reason. Absent values are stored as `None`.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_creator_refund_reason(
         env: Env,
         creator: Address,
@@ -6443,6 +6505,7 @@ impl VaultRegistry {
 
     /// Like [`Self::record_admin_refund`], with an optional bounded hash of the
     /// off-chain dispute reason.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_admin_refund_with_reason(
         env: Env,
         admin: Address,

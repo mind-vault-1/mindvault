@@ -10811,6 +10811,11 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 49] {
             3,
         ),
         (
+            DataKey::PaymentReceiptIds(id.clone(), who.clone()),
+            "PaymentReceiptIds",
+            3,
+        ),
+        (
             DataKey::AnchorFailure(id.clone(), who.clone()),
             "AnchorFailure",
             3,
@@ -10994,6 +10999,7 @@ fn storage_key_migration_covers_every_variant() {
             DataKey::Verifier(_) => "Verifier",
             DataKey::NetworkId => "NetworkId",
             DataKey::PaymentReceipt(_) => "PaymentReceipt",
+            DataKey::PaymentReceiptIds(_, _) => "PaymentReceiptIds",
             DataKey::PaymentIndex(_, _) => "PaymentIndex",
             DataKey::PaymentReceiptIds(_, _) => "PaymentReceiptIds",
             DataKey::PaymentTxHash(_) => "PaymentTxHash",
