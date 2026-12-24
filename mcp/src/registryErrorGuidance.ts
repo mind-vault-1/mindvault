@@ -191,7 +191,7 @@ export const REGISTRY_ERROR_GUIDANCE: Record<string, RegistryErrorGuidance> = {
     category: "authorization",
     retry: "conditional",
     nextSteps:
-      "Sign the call with an address granted the verifier role by the admin, or have the " +
+      "Sign the call (sign as that address) with a wallet granted the verifier role by the admin, or have the " +
       "admin call add_verifier or rotate_verifier before retrying. Verify membership with " +
       "is_verifier or role_inventory_page; retrying as the rejected address cannot recover.",
   },

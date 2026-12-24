@@ -19,6 +19,7 @@ export const openApiSpec = {
     { name: "Resources", description: "Resource publishing, browsing, and access" },
     { name: "Registry", description: "On-chain Soroban vault-registry" },
     { name: "Verify", description: "AI content originality verification (x402 paywalled)" },
+    { name: "Tags", description: "Popular resource tags" },
   ],
   components: {
     securitySchemes: {
@@ -452,50 +453,40 @@ export const openApiSpec = {
       },
     },
 
-    "/publishers/{address}": {
+    "/tags/top": {
       get: {
-        tags: ["Publishers"],
-        summary: "Public creator profile with resource and sales stats",
-        operationId: "getPublisherPublicProfile",
+        tags: ["Tags"],
+        summary: "Most used tags across listed resources",
+        operationId: "getTopTags",
         parameters: [
           {
-            name: "address",
-            in: "path",
-            required: true,
-            schema: { type: "string" },
-            description: "Stellar wallet address",
+            name: "limit",
+            in: "query",
+            required: false,
+            schema: { type: "integer", minimum: 1, maximum: 50, default: 10 },
+            description: "Maximum number of tags to return (capped at 50)",
           },
         ],
         responses: {
           "200": {
-            description: "Public profile (non-sensitive fields only)",
+            description: "Top tags sorted by count descending",
             content: {
               "application/json": {
                 schema: {
-                  type: "object",
-                  properties: {
-                    id: { type: "string" },
-                    name: { type: "string" },
-                    walletAddress: { type: "string" },
-                    joinedAt: { type: "string", format: "date-time" },
-                    stats: {
-                      type: "object",
-                      properties: {
-                        totalResources: { type: "integer" },
-                        listedResources: { type: "integer" },
-                        verifiedResources: { type: "integer" },
-                        totalSales: { type: "integer" },
-                        totalEarned: { type: "string" },
-                        currency: { type: "string" },
-                      },
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      tag: { type: "string" },
+                      count: { type: "integer" },
                     },
                   },
                 },
               },
             },
           },
-          "404": {
-            description: "No publisher found for this wallet",
+          "400": {
+            description: "Invalid limit",
             content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } },
           },
         },

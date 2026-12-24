@@ -1,4 +1,5 @@
 import React, { useCallback, useId, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { CatalogFilters } from "../api/resources.js";
 
 // ---------------------------------------------------------------------------
@@ -37,6 +38,8 @@ export function CatalogSearch({
   results,
   onActivate,
 }: Props) {
+  const { t } = useTranslation();
+
   const hasActiveFilters =
     !!filters.search ||
     !!filters.minPrice ||
@@ -154,12 +157,12 @@ export function CatalogSearch({
           ref={inputRef}
           type="search"
           role={hasResults ? "combobox" : undefined}
-          aria-label="Search resources"
+          aria-label={t("catalog_search.search_label")}
           aria-expanded={hasResults ? true : undefined}
           aria-controls={hasResults ? listboxId : undefined}
           aria-activedescendant={activeDescendant}
           aria-autocomplete={hasResults ? "list" : undefined}
-          placeholder="Search by title…"
+          placeholder={t("catalog_search.search_placeholder")}
           value={filters.search ?? ""}
           onChange={(e) => onChange({ ...filters, search: e.target.value })}
           onKeyDown={handleInputKeyDown}
@@ -171,7 +174,7 @@ export function CatalogSearch({
           <ul
             id={listboxId}
             role="listbox"
-            aria-label="Search results"
+            aria-label={t("catalog_search.results_listbox_label")}
             className="absolute z-20 mt-1 max-h-60 w-full overflow-auto rounded-lg border border-gray-200 bg-white shadow-lg dark:border-gray-700 dark:bg-gray-800"
           >
             {results!.map((result, index) => {
@@ -217,7 +220,7 @@ export function CatalogSearch({
       <div className="flex flex-wrap items-center gap-2">
         {/* Verification status */}
         <select
-          aria-label="Filter by verification status"
+          aria-label={t("catalog_search.filter_status_label")}
           value={filters.verificationStatus ?? "all"}
           onChange={(e) =>
             onChange({
@@ -227,15 +230,15 @@ export function CatalogSearch({
           }
           className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-700 shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:focus:border-indigo-500"
         >
-          <option value="all">All statuses</option>
-          <option value="verified">Verified</option>
-          <option value="pending">Pending</option>
-          <option value="rejected">Rejected</option>
+          <option value="all">{t("catalog_search.status_all")}</option>
+          <option value="verified">{t("catalog_search.status_verified")}</option>
+          <option value="pending">{t("catalog_search.status_pending")}</option>
+          <option value="rejected">{t("catalog_search.status_rejected")}</option>
         </select>
 
         {/* Resource type */}
         <select
-          aria-label="Filter by resource type"
+          aria-label={t("catalog_search.filter_type_label")}
           value={filters.resourceType ?? "all"}
           onChange={(e) =>
             onChange({
@@ -245,18 +248,20 @@ export function CatalogSearch({
           }
           className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-700 shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:focus:border-indigo-500"
         >
-          <option value="all">All types</option>
-          <option value="file">File</option>
-          <option value="link">Link</option>
+          <option value="all">{t("catalog_search.type_all")}</option>
+          <option value="file">{t("catalog_search.type_file")}</option>
+          <option value="link">{t("catalog_search.type_link")}</option>
         </select>
 
         {/* Price range */}
         <div className="flex items-center gap-1">
-          <span className="text-xs text-gray-500 dark:text-gray-400">Price</span>
+          <span className="text-xs text-gray-500 dark:text-gray-400">
+            {t("catalog_search.price_label")}
+          </span>
           <input
             type="number"
-            aria-label="Minimum price in USDC"
-            placeholder="Min"
+            aria-label={t("catalog_search.price_min_label")}
+            placeholder={t("catalog_search.price_min_placeholder")}
             min="0"
             step="0.01"
             value={filters.minPrice ?? ""}
@@ -266,15 +271,15 @@ export function CatalogSearch({
           <span className="text-xs text-gray-400">–</span>
           <input
             type="number"
-            aria-label="Maximum price in USDC"
-            placeholder="Max"
+            aria-label={t("catalog_search.price_max_label")}
+            placeholder={t("catalog_search.price_max_placeholder")}
             min="0"
             step="0.01"
             value={filters.maxPrice ?? ""}
             onChange={(e) => onChange({ ...filters, maxPrice: e.target.value })}
             className="w-20 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-sm text-gray-700 shadow-sm focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-200 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:focus:border-indigo-500"
           />
-          <span className="text-xs text-gray-400">USDC</span>
+          <span className="text-xs text-gray-400">{t("catalog_search.price_unit")}</span>
         </div>
 
         {/* Reset */}
@@ -283,7 +288,7 @@ export function CatalogSearch({
             onClick={onReset}
             className="rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-500 hover:bg-gray-50 hover:text-gray-700 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-gray-200"
           >
-            Clear filters
+            {t("catalog_search.clear_filters")}
           </button>
         )}
 
@@ -291,13 +296,16 @@ export function CatalogSearch({
         <span className="ml-auto text-xs text-gray-400 dark:text-gray-500">
           {hasActiveFilters ? (
             <>
-              <span className="font-medium text-gray-600 dark:text-gray-300">{filtered}</span> of{" "}
+              <span className="font-medium text-gray-600 dark:text-gray-300">{filtered}</span>{" "}
+              {t("catalog_search.result_of")}{" "}
               {total}
             </>
           ) : (
             <span className="font-medium text-gray-600 dark:text-gray-300">{total}</span>
           )}{" "}
-          resource{total !== 1 ? "s" : ""}
+          {total !== 1
+            ? t("catalog_search.result_count_many")
+            : t("catalog_search.result_count_one")}
         </span>
       </div>
     </div>

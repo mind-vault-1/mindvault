@@ -13,6 +13,7 @@ export function ErrorBanner({ message, onRetry }: Props) {
   return (
     <div
       role="alert"
+      aria-live="assertive"
       className="flex flex-col items-center gap-3 rounded-xl border border-red-200 bg-red-50 px-6 py-10 text-center dark:border-red-900 dark:bg-red-950"
     >
       {/* Icon */}
