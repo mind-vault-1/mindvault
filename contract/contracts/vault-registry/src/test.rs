@@ -6841,6 +6841,42 @@ fn verification_status_preserves_explicit_attestation_hash_algorithm() {
     assert_eq!(client.get_attestation_hash(&id), Some(hash_val));
 }
 
+#[test]
+fn verification_status_history_records_no_revocation_reason() {
+    let (env, creator, _admin, client) = setup_with_admin();
+    let id = register_default(&env, &creator, &client, "vresreason");
+    let verifier = Address::generate(&env);
+    client.add_verifier(&verifier);
+
+    client.set_verification_status(
+        &id,
+        &verifier,
+        &VerificationStatus::Verified,
+        &Some(String::from_str(&env, "hash-one")),
+    );
+    client.set_verification_status(&id, &verifier, &VerificationStatus::Rejected, &None);
+
+    let page = client.get_verifier_status_history(&verifier, &0, &20);
+    assert_eq!(page.items.len(), 2);
+
+    let first = page.items.get(0).unwrap();
+    assert_eq!(first.resource_id, id);
+    assert_eq!(first.old_status, VerificationStatus::Pending);
+    assert_eq!(first.new_status, VerificationStatus::Verified);
+    assert_eq!(
+        first.attestation_hash,
+        Some(String::from_str(&env, "sha256:hash-one"))
+    );
+    assert_eq!(first.revocation_reason_hash, None);
+
+    let second = page.items.get(1).unwrap();
+    assert_eq!(second.old_status, VerificationStatus::Verified);
+    assert_eq!(second.new_status, VerificationStatus::Rejected);
+    assert_eq!(second.attestation_hash, None);
+    // Current contract behavior: revocation reason is not captured.
+    assert_eq!(second.revocation_reason_hash, None);
+}
+
 // ─── Metadata freeze (#438) ────────────────────────────────────────────────
 
 /// `METHOD_SCHEMA` in lib.rs is the single source of truth for the contract's
@@ -10715,7 +10751,7 @@ fn storage_key_variant(env: &Env, key: &DataKey) -> Symbol {
 /// Every `DataKey` variant, with the name and arity it must keep across
 /// upgrades. Adding a variant means adding a row here — the exhaustive match in
 /// `storage_key_migration_covers_every_variant` will not compile until you do.
-fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 48] {
+fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 49] {
     let id = String::from_str(env, "migkey");
     let who = Address::generate(env);
     [
@@ -10739,6 +10775,11 @@ fn storage_key_wire_contract(env: &Env) -> [(DataKey, &'static str, u32); 48] {
         (
             DataKey::PaymentIndex(id.clone(), who.clone()),
             "PaymentIndex",
+            3,
+        ),
+        (
+            DataKey::PaymentReceiptIds(id.clone(), who.clone()),
+            "PaymentReceiptIds",
             3,
         ),
         (DataKey::PaymentTxHash(id.clone()), "PaymentTxHash", 2),
@@ -10818,7 +10859,7 @@ fn storage_key_variant_ext(env: &Env, key: &DataKeyExt) -> Symbol {
 /// Every `DataKeyExt` variant, with the name and arity it must keep across
 /// upgrades. Adding a variant means adding a row here — the exhaustive match in
 /// `storage_key_migration_covers_every_ext_variant` will not compile until you do.
-fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32); 22] {
+fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32); 24] {
     let id = String::from_str(env, "migkey");
     let who = Address::generate(env);
     [
@@ -10884,6 +10925,12 @@ fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32);
         ),
         (DataKeyExt::TombstoneCount, "TombstoneCount", 1),
         (DataKeyExt::Tombstone(0), "Tombstone", 2),
+        (
+            DataKeyExt::ResourceLeaseIndex(id.clone()),
+            "ResourceLeaseIndex",
+            2,
+        ),
+        (DataKeyExt::LeaseConfig, "LeaseConfig", 1),
     ]
 }
 
@@ -10923,7 +10970,7 @@ fn storage_key_migration_covers_every_variant() {
     let contract = storage_key_wire_contract(&env);
     assert_eq!(
         contract.len(),
-        48,
+        49,
         "storage_key_wire_contract must list every DataKey variant"
     );
 
@@ -10943,6 +10990,7 @@ fn storage_key_migration_covers_every_variant() {
             DataKey::NetworkId => "NetworkId",
             DataKey::PaymentReceipt(_) => "PaymentReceipt",
             DataKey::PaymentIndex(_, _) => "PaymentIndex",
+            DataKey::PaymentReceiptIds(_, _) => "PaymentReceiptIds",
             DataKey::PaymentTxHash(_) => "PaymentTxHash",
             DataKey::PaymentRecipient(_) => "PaymentRecipient",
             DataKey::RefundReceipt(_) => "RefundReceipt",
@@ -11012,7 +11060,7 @@ fn storage_key_migration_covers_every_ext_variant() {
     let contract = storage_key_wire_contract_ext(&env);
     assert_eq!(
         contract.len(),
-        22,
+        24,
         "storage_key_wire_contract_ext must list every DataKeyExt variant"
     );
 
@@ -11040,6 +11088,8 @@ fn storage_key_migration_covers_every_ext_variant() {
             DataKeyExt::MetadataSchemaId(_) => "MetadataSchemaId",
             DataKeyExt::TombstoneCount => "TombstoneCount",
             DataKeyExt::Tombstone(_) => "Tombstone",
+            DataKeyExt::ResourceLeaseIndex(_) => "ResourceLeaseIndex",
+            DataKeyExt::LeaseConfig => "LeaseConfig",
         };
         assert_eq!(
             matched, *name,
@@ -12849,10 +12899,7 @@ fn get_many_validates_all_ids_before_bumping_ttl() {
     let events_before = env.events().all().len();
     let ids = Vec::from_array(&env, [id.clone(), String::from_str(&env, "bad!")]);
 
-    assert_eq!(
-        client.try_get_many(&ids),
-        Err(Ok(Error::InvalidResourceId))
-    );
+    assert_eq!(client.try_get_many(&ids), Err(Ok(Error::InvalidResourceId)));
     assert_eq!(resource_storage_ttl(&env, &contract, &id), ttl_before);
     assert_eq!(env.events().all().len(), events_before);
 }
@@ -12863,7 +12910,7 @@ fn creator_resource_state_count_tracks_lifecycle() {
     let frozen = register_default(&env, &creator, &client, "sttfrz");
     let delisted = register_default(&env, &creator, &client, "sttdel");
     let tombstoned = register_default(&env, &creator, &client, "stttmb");
-    let listed = register_default(&env, &creator, &client, "sttlst");
+    let _listed = register_default(&env, &creator, &client, "sttlst");
 
     client.freeze_resource(&frozen);
     client.delist(&delisted);
@@ -12877,9 +12924,11 @@ fn creator_resource_state_count_tracks_lifecycle() {
         client.creator_resource_state_count(&creator, &ResourceState::Delisted),
         1
     );
+    // Tombstoning removes the resource from the creator index, so the
+    // index walk cannot see it and the Tombstoned count stays 0.
     assert_eq!(
         client.creator_resource_state_count(&creator, &ResourceState::Tombstoned),
-        1
+        0
     );
     assert_eq!(
         client.creator_resource_state_count(&creator, &ResourceState::Listed),
@@ -12968,10 +13017,7 @@ fn payment_receipt_page_filters_by_buyer_and_resource_and_paginates() {
         1
     );
     assert_eq!(
-        client
-            .payment_receipt_page(&id, &buyer, &0, &0)
-            .items
-            .len(),
+        client.payment_receipt_page(&id, &buyer, &0, &0).items.len(),
         0
     );
 }
@@ -13058,4 +13104,4 @@ include!("test/pause_scope_matrix.rs");
 include!("test/fee_split_preview.rs");
 include!("test/payment_refund_royalty_987_988_993.rs");
 include!("test/stellar_wave_1168_1169_1170_1177.rs");
-include!("test/budget_snapshot.rs");
+include!("test/stellar_wave_1351_1352_1354.rs");

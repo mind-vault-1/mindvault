@@ -4,6 +4,15 @@ import { checkNetwork } from "./useNetworkCheck.js";
 
 type Status = "idle" | "preparing" | "signing" | "submitting" | "confirmed" | "error";
 
+/**
+ * Transfers ownership of a resource to a new creator: prepares the transaction
+ * on the server, asks the wallet to sign it, then submits it and syncs the DB.
+ *
+ * @param resourceId - ID of the resource to transfer.
+ * @param apiKey - Publisher API key for the prepare and submit calls.
+ * @returns The current `status`, the confirmed `newOwner`, any `error` or
+ * `networkWarning`, and the `transferOwnership` function to start a transfer.
+ */
 export function useTransferOwnership(resourceId: string, apiKey: string) {
   const [status, setStatus] = useState<Status>("idle");
   const [newOwner, setNewOwner] = useState<string | null>(null);

@@ -1,7 +1,7 @@
 # Contributing to MindVault
 
 Thanks for your interest in building MindVault! This guide gets you from a fresh
-clone to a running stack and a first pull request.
+clone to a running stack and a first pull request. 
 
 MindVault is a payment-protected vault for digital resources built on Stellar, using HTTP 402 and the x402 protocol. All operations run exclusively on **Stellar testnet**, ensuring no real funds are at risk.
 
@@ -141,6 +141,36 @@ and `mcp/` consume the bindings.
 See [`contract/README.md`](contract/README.md) for the registry interface and
 deployment steps.
 
+## Tests
+
+JavaScript and TypeScript tests use Vitest and usually live beside the code they
+cover; there is no shared `src/test/` directory for the whole repository.
+
+- `server/src/**/*.test.ts` covers backend routes, middleware, services, and
+  utilities. Payment-header fixtures are defined in
+  [`parseXPayment.test.ts`](server/src/lib/parseXPayment.test.ts); there is no
+  centralized auth-fixture directory.
+- `web/src/**/*.test.tsx` covers React components. The shared browser-test setup
+  is [`web/src/test/setup.ts`](web/src/test/setup.ts).
+- `mcp/src/**/*.test.ts` covers MCP tools.
+- `packages/registry-client/src/**/*.test.ts` covers the registry client.
+- Rust contract unit tests are in
+  [`contract/contracts/vault-registry/src/test.rs`](contract/contracts/vault-registry/src/test.rs).
+
+Run one JavaScript/TypeScript test by passing its path to Vitest from that
+workspace package. For example:
+
+```bash
+pnpm --filter @mindvault/server exec vitest run src/middleware/dynamicPaywall.test.ts
+```
+
+The equivalent commands for other packages are
+`pnpm --filter @mindvault/web exec vitest run src/components/PurchaseConfirmModal.test.tsx`,
+`pnpm --filter @mindvault/mcp exec vitest run src/index.test.ts`, and
+`pnpm --filter @mindvault/registry-client exec vitest run src/index.test.ts`.
+For one Rust test, pass its name as a filter:
+`cargo test --manifest-path contract/Cargo.toml <test_name>`.
+
 ## Running the integrated flow locally
 
 This walks through the full publish → verify → buy cycle on your local machine.
@@ -225,6 +255,42 @@ curl -s -X POST http://localhost:4021/resources/<id>/ownership \
 | Hooks not running after clone  | Run `pnpm install` (triggers the `prepare` script)                    |
 | Need to skip hooks temporarily | `git commit --no-verify` (use sparingly — CI will still catch issues) |
 | Commit message rejected        | Use `type: description` format, e.g. `feat: add PWA manifest`         |
+
+## Good first contribution walkthrough
+
+This walkthrough goes from picking an issue to opening a pull request. Issues
+labelled **Stellar Wave** are part of the contributor program and are good
+places to start. Comment on the issue to get assigned before you begin.
+
+1. **Pick an issue.** Browse the open issues and look for labels such as
+   `good first issue` or **Stellar Wave**. Read the issue body, especially the
+   "Where to look" and "Done when" sections. Comment on the issue to ask for
+   assignment and wait for a maintainer to assign you.
+2. **Fork and branch.** Fork the repository, clone your fork, and create a
+   branch with a descriptive name:
+
+   ```bash
+   git clone https://github.com/<your-account>/mindvault.git
+   cd mindvault
+   git checkout -b feat/short-description
+   ```
+
+3. **Make a focused change.** Change only what the issue asks for. Read
+   [`docs/local-setup.md`](docs/local-setup.md) if you need to run the stack
+   locally. Add or update tests only when the issue asks for them.
+4. **Follow Conventional Commits.** Commit messages and PR titles must match
+   the Conventional Commits format (for example, `docs: add setup notes` or
+   `fix(auth): reject expired tokens`). The `commit-msg` Husky hook checks this
+   locally, and CI checks the PR title. See
+   [commitlint.config.cjs](commitlint.config.cjs) for the rules.
+5. **Run checks.** Run the checks that cover your change. `pnpm test` covers
+   the TypeScript packages, `pnpm contract:test` covers the Rust contract, and
+   `pnpm lint` / `pnpm exec prettier --check` check style. If you changed
+   contracts only, see the contract-only steps above. You can run
+   `make validate` for the full local gate.
+6. **Open a PR.** Push your branch and open a pull request against `main`.
+   Describe what changed, why, and how you tested it. Link the issue with
+   `Closes #<number>`. Wait for CI checks to pass and address review comments.
 
 ## Good first issues
 

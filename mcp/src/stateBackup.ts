@@ -477,17 +477,16 @@ export function restoreState(
   } catch {
     throw new StateBackupError("Backup contents are not valid state.");
   }
-  const expectedNetwork = options.expectedNetwork;
+  const expectedNetwork = resolveProfileNetwork(options.expectedNetwork);
   if (expectedNetwork) {
     const mismatched = Object.entries(state.profiles).find(
       ([, profile]) =>
         profile.network &&
-        (!isProfileNetwork(expectedNetwork) ||
-          profileNetworkName(profile.network) !== profileNetworkName(expectedNetwork)),
+        profileNetworkName(profile.network) !== profileNetworkName(expectedNetwork),
     );
     if (mismatched) {
       throw new StateBackupError(
-        `Backup belongs to network "${mismatched[1].network}" but the active profile uses "${options.expectedNetwork}".`,
+        `Backup belongs to network "${mismatched[1].network}" but the active profile uses "${expectedNetwork}".`,
       );
     }
   }
