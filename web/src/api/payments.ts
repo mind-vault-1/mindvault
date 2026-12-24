@@ -9,6 +9,11 @@ export interface PaymentReceipt {
   paidAt: string;
 }
 
+export interface BuyerPaymentsResponse {
+  payments: PaymentReceipt[];
+  nextCursor: string | null;
+}
+
 export async function fetchReceipt(paymentId: string): Promise<PaymentReceipt> {
   const res = await fetch(`${API_BASE}/payments/${paymentId}/receipt`);
   if (!res.ok) throw new Error("Failed to load receipt");
@@ -18,5 +23,6 @@ export async function fetchReceipt(paymentId: string): Promise<PaymentReceipt> {
 export async function fetchBuyerPayments(address: string): Promise<PaymentReceipt[]> {
   const res = await fetch(`${API_BASE}/buyers/${address}/payments`);
   if (!res.ok) throw new Error("Failed to load buyer payments");
-  return res.json();
+  const data: BuyerPaymentsResponse = await res.json();
+  return data.payments;
 }
