@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useCallback, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { fetchResourceMeta } from "../api/resources.js";
 import { useAsync } from "../hooks/useAsync.js";
+import { useFocusTrap } from "../hooks/useFocusTrap.js";
 import { ErrorBanner } from "./ErrorBanner.js";
 import { ExplorerLink } from "./ExplorerLink.js";
 
@@ -105,20 +106,7 @@ export function ResourcePreviewModal({
   );
 
   const dialogRef = useRef<HTMLDivElement>(null);
-  const previousFocusRef = useRef<HTMLElement | null>(null);
-
-  // Focus management
-  useEffect(() => {
-    previousFocusRef.current = document.activeElement as HTMLElement;
-    if (dialogRef.current) {
-      dialogRef.current.focus();
-    }
-    return () => {
-      if (previousFocusRef.current) {
-        previousFocusRef.current.focus();
-      }
-    };
-  }, []);
+  useFocusTrap(dialogRef);
 
   // Escape key handler
   useEffect(() => {
@@ -130,30 +118,6 @@ export function ResourcePreviewModal({
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
-
-  // Focus trap
-  const handleTabKey = useCallback((e: React.KeyboardEvent) => {
-    if (e.key !== "Tab") return;
-    if (!dialogRef.current) return;
-
-    const focusableElements = dialogRef.current.querySelectorAll<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-    );
-    const firstElement = focusableElements[0];
-    const lastElement = focusableElements[focusableElements.length - 1];
-
-    if (e.shiftKey) {
-      if (document.activeElement === firstElement || document.activeElement === dialogRef.current) {
-        lastElement?.focus();
-        e.preventDefault();
-      }
-    } else {
-      if (document.activeElement === lastElement) {
-        firstElement?.focus();
-        e.preventDefault();
-      }
-    }
-  }, []);
 
   // Lock body scroll
   useEffect(() => {
@@ -182,7 +146,6 @@ export function ResourcePreviewModal({
         aria-labelledby="preview-title"
         aria-describedby={data?.description ? "preview-desc" : undefined}
         tabIndex={-1}
-        onKeyDown={handleTabKey}
         className="relative w-full max-w-lg overflow-hidden rounded-2xl bg-white p-6 shadow-xl dark:bg-gray-800 outline-none"
       >
         <div className="mb-4 flex items-center justify-between">
