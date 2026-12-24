@@ -10818,7 +10818,7 @@ fn storage_key_variant_ext(env: &Env, key: &DataKeyExt) -> Symbol {
 /// Every `DataKeyExt` variant, with the name and arity it must keep across
 /// upgrades. Adding a variant means adding a row here — the exhaustive match in
 /// `storage_key_migration_covers_every_ext_variant` will not compile until you do.
-fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32); 22] {
+fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32); 24] {
     let id = String::from_str(env, "migkey");
     let who = Address::generate(env);
     [
@@ -10884,6 +10884,12 @@ fn storage_key_wire_contract_ext(env: &Env) -> [(DataKeyExt, &'static str, u32);
         ),
         (DataKeyExt::TombstoneCount, "TombstoneCount", 1),
         (DataKeyExt::Tombstone(0), "Tombstone", 2),
+        (
+            DataKeyExt::ResourceLeaseIndex(id.clone()),
+            "ResourceLeaseIndex",
+            2,
+        ),
+        (DataKeyExt::LeaseConfig, "LeaseConfig", 1),
     ]
 }
 
@@ -11012,7 +11018,7 @@ fn storage_key_migration_covers_every_ext_variant() {
     let contract = storage_key_wire_contract_ext(&env);
     assert_eq!(
         contract.len(),
-        22,
+        24,
         "storage_key_wire_contract_ext must list every DataKeyExt variant"
     );
 
@@ -11040,6 +11046,8 @@ fn storage_key_migration_covers_every_ext_variant() {
             DataKeyExt::MetadataSchemaId(_) => "MetadataSchemaId",
             DataKeyExt::TombstoneCount => "TombstoneCount",
             DataKeyExt::Tombstone(_) => "Tombstone",
+            DataKeyExt::ResourceLeaseIndex(_) => "ResourceLeaseIndex",
+            DataKeyExt::LeaseConfig => "LeaseConfig",
         };
         assert_eq!(
             matched, *name,
@@ -13058,3 +13066,4 @@ include!("test/pause_scope_matrix.rs");
 include!("test/fee_split_preview.rs");
 include!("test/payment_refund_royalty_987_988_993.rs");
 include!("test/stellar_wave_1168_1169_1170_1177.rs");
+include!("test/stellar_wave_1351_1352_1354.rs");
