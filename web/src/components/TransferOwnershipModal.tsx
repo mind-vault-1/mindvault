@@ -27,6 +27,8 @@ export function TransferOwnershipModal({ resourceId, apiKey, onClose, onConfirme
   const dialogRef = useRef<HTMLDivElement>(null);
   useFocusTrap(dialogRef);
 
+  useBodyScrollLock();
+
   const busy = ["preparing", "signing", "submitting"].includes(status);
 
   function handleSubmit(e: React.FormEvent) {

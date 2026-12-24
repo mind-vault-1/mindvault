@@ -12,6 +12,7 @@ type PublishType = "link" | "file";
 type Step = "form" | "submitting" | "success" | "error";
 
 export function PublishModal({ apiKey, onClose, onPublished }: Props) {
+  useBodyScrollLock();
   const [publishType, setPublishType] = useState<PublishType>("link");
   const [step, setStep] = useState<Step>("form");
   const [errorMsg, setErrorMsg] = useState("");

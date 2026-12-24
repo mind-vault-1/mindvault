@@ -25,6 +25,8 @@ export function EditPriceModal({ resourceId, currentPrice, apiKey, onClose, onCo
   const dialogRef = useRef<HTMLDivElement>(null);
   useFocusTrap(dialogRef);
 
+  useBodyScrollLock();
+
   const busy = ["preparing", "signing", "submitting"].includes(status);
 
   function handleSubmit(e: React.FormEvent) {
