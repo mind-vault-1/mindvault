@@ -463,6 +463,8 @@ pub const METHOD_SCHEMA: &[(&str, &str)] = &[
     ("renew_lease", "holder"),
     // ── Creator earnings estimator (#804) ─────────────────────────────────
     ("creator_earnings_estimate", "—"),
+    // ── Creator sales total (#1365) ───────────────────────────────────────
+    ("creator_sales_total", "—"),
     // ── Verifier status history (#805) ────────────────────────────────────
     ("get_verifier_status_history", "—"),
     // ── Resource state query (#806) ───────────────────────────────────────
@@ -1229,6 +1231,8 @@ pub enum DataKey {
     RefundWindow,
     /// Aggregated settled-payment earnings for a creator wallet address.
     CreatorEarnings(Address),
+    /// Total count of settled sales for a creator wallet address.
+    CreatorSalesTotal(Address),
     /// Active lease held by `holder` on a resource.
     Lease(String, Address),
     /// Ordered resource ids leased by a holder, used by `list_holder_leases`
@@ -6350,6 +6354,17 @@ impl VaultRegistry {
                 .persistent()
                 .set(&earnings_key, &(total + receipt.amount, count + 1));
             Self::bump_persistent(&env, &earnings_key);
+
+            let sales_key = DataKey::CreatorSalesTotal(resource.creator.clone());
+            let sales_total: u32 = env
+                .storage()
+                .persistent()
+                .get(&sales_key)
+                .unwrap_or(0u32);
+            env.storage()
+                .persistent()
+                .set(&sales_key, &sales_total.saturating_add(1));
+            Self::bump_persistent(&env, &sales_key);
         }
 
         // Gross settled-sales counter for the resource. Incremented once
@@ -8150,6 +8165,20 @@ impl VaultRegistry {
             total_settled,
             settled_count,
         }
+    }
+
+    // ── Issue #1365: per-creator settled sales counter read ───────────────
+
+    /// Return the total number of settled sales for `creator`.
+    ///
+    /// A creator with no settled sales returns `0`.
+    pub fn creator_sales_total(env: Env, creator: Address) -> u32 {
+        let key = DataKey::CreatorSalesTotal(creator);
+        let total: u32 = env.storage().persistent().get(&key).unwrap_or(0u32);
+        if total != 0 {
+            Self::bump_persistent(&env, &key);
+        }
+        total
     }
 
     // ── Issue #805: paginated verifier status history reads ───────────────
