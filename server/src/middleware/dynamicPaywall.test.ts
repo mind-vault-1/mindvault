@@ -64,7 +64,13 @@ function listedResource(overrides: Record<string, unknown> = {}) {
 }
 
 function createResponse() {
+  const headers: Record<string, string> = {};
   const res: any = {
+    headers,
+    setHeader: vi.fn((key: string, value: string) => {
+      headers[key.toLowerCase()] = value;
+      return res;
+    }),
     status: vi.fn().mockReturnThis(),
     json: vi.fn().mockReturnThis(),
   };
@@ -102,6 +108,7 @@ describe("dynamicPaywall middleware", () => {
 
     await dynamicPaywall(req, res, next);
 
+    expect(res.headers["cache-control"]).toBe("private, no-store");
     expect(res.status).toHaveBeenCalledWith(404);
     expect(res.json).toHaveBeenCalledWith({ error: "Resource not found" });
     expect(next).not.toHaveBeenCalled();
@@ -126,6 +133,7 @@ describe("dynamicPaywall middleware", () => {
 
     await dynamicPaywall(req, res, next);
 
+    expect(res.headers["cache-control"]).toBe("private, no-store");
     expect(res.status).toHaveBeenCalledWith(404);
     expect(res.json).toHaveBeenCalledWith({ error: "Resource not listed" });
     expect(next).not.toHaveBeenCalled();
@@ -148,6 +156,7 @@ describe("dynamicPaywall middleware", () => {
 
     await dynamicPaywall(req, res, next);
 
+    expect(res.headers["cache-control"]).toBe("private, no-store");
     expect(res.status).toHaveBeenCalledWith(503);
     expect(res.json).toHaveBeenCalledWith({
       error: "chain_unavailable",
@@ -173,6 +182,7 @@ describe("dynamicPaywall middleware", () => {
 
     await dynamicPaywall(req, res, next);
 
+    expect(res.headers["cache-control"]).toBe("private, no-store");
     expect(res.status).toHaveBeenCalledWith(503);
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({ error: "chain_unavailable", resourceId: "r-missing" }),
@@ -195,6 +205,7 @@ describe("dynamicPaywall middleware", () => {
 
     await dynamicPaywall(req, res, next);
 
+    expect(res.headers["cache-control"]).toBe("private, no-store");
     expect(mockNormalizeUsdcPrice).toHaveBeenCalledWith("1.00");
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith({
@@ -223,6 +234,7 @@ describe("dynamicPaywall middleware", () => {
 
     await dynamicPaywall(req, res, next);
 
+    expect(res.headers["cache-control"]).toBe("private, no-store");
     expect(mockPaymentMiddleware).toHaveBeenCalled();
     expect(next).toHaveBeenCalled();
   });

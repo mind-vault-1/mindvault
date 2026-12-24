@@ -206,7 +206,7 @@ fn cancel_emits_vercncl_event() {
     let mut found = false;
     for i in 0..all.len() {
         let (_, topics, _data) = all.get(i).unwrap();
-        if topics.len() < 1 {
+        if topics.is_empty() {
             continue;
         }
         let t0: Symbol =

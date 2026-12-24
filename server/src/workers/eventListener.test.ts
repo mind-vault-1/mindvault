@@ -12,8 +12,21 @@ const mocks = vi.hoisted(() => {
     info: vi.fn(),
     warn: vi.fn(),
   };
-  return { logger, saveResourceTags };
+  const fsState = { ledger: null as string | null };
+  return { fsState, logger, saveResourceTags };
 });
+
+vi.mock("node:fs", () => ({
+  existsSync: vi.fn(() => mocks.fsState.ledger !== null),
+  readFileSync: vi.fn(() => {
+    if (mocks.fsState.ledger === null) throw new Error("ENOENT");
+    return mocks.fsState.ledger;
+  }),
+  writeFileSync: vi.fn((_path: string, data: string) => {
+    mocks.fsState.ledger = data;
+  }),
+  mkdirSync: vi.fn(),
+}));
 
 vi.mock("../db/client.js", () => ({
   db: { select: vi.fn(), update: vi.fn() },
@@ -84,6 +97,7 @@ function makeXdrEvent(): SorobanEvent {
 
 describe("settags event handling", () => {
   beforeEach(() => {
+    mocks.fsState.ledger = null;
     mocks.saveResourceTags.mockReset();
     mocks.saveResourceTags.mockResolvedValue(true);
     mocks.logger.debug.mockClear();
@@ -148,6 +162,10 @@ describe("settags event handling", () => {
 });
 
 describe("Soroban RPC event pagination gaps (#1209)", () => {
+  beforeEach(() => {
+    mocks.fsState.ledger = JSON.stringify({ lastLedger: 50 });
+  });
+
   it("detects retention gaps when lastLedger is older than oldestLedger", () => {
     const gaps = detectEventPaginationGaps([], 100, { oldestLedger: 250, latestLedger: 500 });
     expect(gaps.hasRetentionGap).toBe(true);

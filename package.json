@@ -71,12 +71,18 @@
         "GHSA-mrhx-c7xc-m3w5",
         "GHSA-27r3-jxmh-p828",
         "GHSA-q7qp-rjg7-q26m",
-        "GHSA-mrwp-f3q8-3g9p"
+        "GHSA-mrwp-f3q8-3g9p",
+        "GHSA-ghv9-86vm-4v8m",
+        "GHSA-37g9-w4hg-h9qr",
+        "GHSA-m6qr-m48x-3xhh",
+        "GHSA-w3gc-668g-rf8f",
+        "GHSA-6746-99mh-37fc"
       ]
     },
     "overrides": {
-      "axios": "^1.21.0",
+      "axios": "^1.20.0",
       "ws": "^8.23.0",
+      "cross-spawn": "^7.1.1",
       "fast-xml-parser": "^4.4.1",
       "minimatch": "^10.0.3",
       "esbuild": "^0.25.0",
